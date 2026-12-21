@@ -1,5 +1,6 @@
 # Rust / Cargo build output
 /target/
+/.cargo-home/
 
 # Rust backup files
 **/*.rs.bk
