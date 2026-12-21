@@ -1,0 +1,33 @@
+# RetroTree — roadmap incremental (v0.1)
+
+Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas y resultados anotados; no declarar compatibilidad con ROCKNIX desde Windows.
+
+| Fase | Entregable | Criterio de aceptación |
+|---|---|---|
+| 0 | Entorno Windows | Rust/Cargo/MSVC compilan Hello World; CMake, Git y herramientas están presentes. Hecho por usuario. |
+| 1 | Proyecto Cargo/Git y smoke test SDL2 | Ventana, dibujo, texto, eventos teclado y mando cuando disponible; registro de versión y estrategia link. Sin leer discos reales. |
+| 2 | Backend de solo lectura | Fixtures, escaneo asíncrono, modelo/jerarquía y tamaños, progreso y cancelación; abstracción StorageAdapter. |
+| 3 | Persistencia e incremental | Índice versionado e identidad de alcance, arranque con caché sin reescaneo recursivo, cambios parciales y caché inválida con pruebas. |
+| 4 | Interfaz Treemap + lista | Layout proporcional y determinista, foco D-pad, profundidad, navegación, marcas, raíz seleccionable y estados. Mockup aprobado antes de pulir. |
+| 5 | Operaciones destructivas controladas | Plan de borrado, modal, validación, ejecución solo en fixtures, sincronización y pruebas de seguridad. Bloquear operaciones reales hasta revisión y verificación de plataforma. |
+| 6 | Linux Mint / compilación ARM64 | Retomar laptop cuando usuario decida, inspección ROCKNIX, verificar sysroot/ABI, SDL/backend y rutas. Build reproducible; prueba de diagnóstico en consola. |
+| 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
+| 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
+
+### Gates de aprobación
+- G1: SDL2 en Windows. Si falla bundled por dependencia CMake, investigar alternativas (biblioteca compilada o toolchain compatible) y explicar antes de instalar o cambiar versiones.
+- G2: backend integra datos de prueba; tests de tamaño lógico/asignado y frescura definidos, resultados correctos.
+- G3: estilo y UX acordados; todas funciones esenciales operables por el conjunto digital acordado.
+- G4: seguridad revisada con pruebas negativas; escritura fuera de sandbox sigue deshabilitada hasta comprobar adaptadores reales.
+- G5: diagnóstico Linux/ROCKNIX y ejecución en hardware; validar temprano cuando el usuario tenga acceso, aunque desarrollo Windows continúe. No comprometer el diseño a backend gráfico no probado.
+- G6: prueba de extremo a extremo con fixture en consola y aprobación del usuario antes de habilitar/desplegar borrado sobre su biblioteca.
+
+### Pruebas y rendimiento
+Métricas por tamaño de fixture (10k, 50k, 100k entradas, con distribución variada): tiempo de escaneo, tiempo de inicio con/sin caché, RAM pico/reposo, tiempo de relayout, estabilidad del foco, FPS y latencia de entrada, energías/actividad en reposo si se puede medir. Registrar dispositivo, FS y build release. No comparar a WizTree NTFS como si usaran mismo método. Pruebas unitarias (layout, navegación, agregados, formato caché) y de integración (escáner, fixtures, operaciones). Pruebas manuales en hardware para resolución, visibilidad, mapeo físico y suspensión/salida.
+
+### Primer sprint para Hermes
+- Inspeccionar Git; inicializar Cargo sólo si no hay proyecto. Registrar baseline y .gitignore (target/, logs, cache, temporales, datos reales).
+- Añadir SDL2 y comprobar build/debug y release. Resolver fuentes con mínima dependencia; demostrar texto legible.
+- Mostrar una ventana de diagnóstico con bloques estáticos y eventos de mando/teclado, sin acceder a archivos reales.
+- Ejecutar fmt, clippy, test y smoke test; registrar resultados exactos, versiones y próximos pasos en PROGRESS.md.
+- Detenerse tras completar fase 1, presentar evidencia y esperar revisión para fase 2. Si no hay mando físico, documentar prueba pendiente, no inventar éxito.

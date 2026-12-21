@@ -1,0 +1,71 @@
+# RetroTree — almacenamiento, indexación y seguridad (v0.1)
+
+## 1. Raíces y montajes
+- En ROCKNIX, la vista de inicio es siempre /roms/; si no existe o no está montada como se espera, mostrar estado y selector de raíces, sin caer automáticamente en /.
+- Detectar /roms2/ si está disponible y ofrecerla como raíz adicional. No asumir que es otro dispositivo: puede ser alias, bind mount, ruta distinta del mismo volumen o enlace. No mostrarla duplicada si representa exactamente lo mismo.
+- Conservar ruta lógica para UI y ruta real/identidad del volumen para operaciones. La identidad de una caché incluye volumen + raíz + alcance, no solo nombre del dispositivo o punto de montaje. No identificar tarjetas distintas únicamente por capacidad.
+- En Linux, investigar /proc/self/mountinfo (interpretar escapes, bind mounts y montajes anidados), sysfs/UUID cuando accesibles, canonicalize, metadata sin seguir enlaces y dispositivo/inodo. Consultar statvfs para capacidad. Confirmar convenciones ROCKNIX en equipo real; no hardcodear supuestos de ejemplos.
+- Resolver explícitamente el enlace de la raíz autorizada (por ejemplo /roms -> destino real), validar el destino y no seguir enlaces internos por defecto. Detectar ciclos, links rotos, cambios de montaje y rutas alias. Dar opción de navegar a un volumen autorizado aparte sin cruzar silenciosamente límites.
+- En Windows, usar raíz de prueba configurable, sin recorrer discos completos. Tratar symlinks, junctions y otros reparse points con cautela; si no puede garantizarse un recorrido seguro, deshabilitar la operación.
+- Otros montajes o directorios se consultan bajo demanda y en modo de lectura por defecto. Excluir /proc, /sys, /dev y otros sistemas virtuales/no convencionales; evitar cualquier medio desmontado. No escanear el OS automáticamente.
+- Identificar y excluir caché y archivos propios de la aplicación o reflejarlos como protegidos sin permitir eliminación directa del gestor, incluso si se instala en /roms/ports.
+
+## 2. Estrategia de escaneo
+1. Primer inicio de la raíz sin caché válida: solicitar/iniciar escaneo asíncrono sólo de esa raíz. No bloquear el event loop de SDL; ofrecer progreso y cancelación.
+2. Siguientes inicios: resolver identidad de raíz/volumen y cargar caché válida, mostrarla inmediatamente con fecha del escaneo completo y estado de frescura. Consultar espacio libre y verificar entradas inmediatas de la raíz en modo inteligente.
+3. Al visitar una carpeta: verificar entradas inmediatas según modo; comparar nombre, tipo, identidad y metadatos. Actualizar los agregados conocidos. No leer contenido de ROMs ni recorrer automáticamente todos los descendientes.
+4. Cambios profundos detectados de forma incompleta: marcar subárboles afectados como pendientes/parciales; un archivo que cambió de tamaño no necesariamente cambia mtime de su directorio padre. Ofrecer refresco recursivo explícito. No afirmar que un directorio está exacto si solo se verificó un nivel.
+5. Cambios realizados por RetroTree: actualizar índice sólo tras resultado del sistema de archivos; invalidar/revisar rama tras éxito parcial o fallo. Reconciliar agregados, foco y tamaño real de volumen.
+6. Opcional mientras abierto: notify / inotify (o API equivalente Windows) limitado a carpetas activas, eventos agrupados. Si pierde eventos o desborda cola, invalidar el alcance y ofrecer reescaneo. No mantener daemon residente ni asumir que registra cambios ocurrido con la app cerrada.
+
+Escaneo manual: no verificaciones automáticas de metadatos en profundidad; consultar identidad y capacidad al menos antes de usar caché y operar. Modo inteligente (predeterminado): lo descrito. Modo completo al inicio: opción futura/configurable, nunca predeterminado. Persistencia configurable; sin caché se requiere crear un índice inicial en cada sesión que lo necesite, advertir al usuario.
+
+## 3. Medición del espacio
+- Guardar tamaño lógico de archivos, y asignado cuando pueda calcularse con semántica del FS (en Linux, st_blocks generalmente se expresa en unidades de 512 bytes; verificar en plataforma). Diferenciar archivos comprimidos/dispersos, enlaces duros y directorios.
+- Propuesta: mapa por tamaño asignado cuando soportado de forma fiable, modo lógico alternativo; si no se conoce asignado, usar lógico y etiquetar. No mezclar silenciosamente ambas métricas.
+- Directorios: sumar hijos según métrica y reglas de deduplicación, no confundir tamaño de entrada de directorio con suma de archivos. Guardar estado de incompletitud. Diferenciar contabilización de enlaces duros (identidad del mismo volumen) y tamaño que liberaría quitar sólo un enlace; no deduplicar por nombre.
+- El espacio libre real del volumen y la suma bajo /roms no son la misma medida; hay metadatos, reservas, archivos externos a la raíz y diferencias de asignación. Un cambio en espacio libre indica posible cambio, pero espacio igual no prueba que el índice esté fresco.
+- Mostrar estimación de recuperación y, después de operación, consultar capacidad antes/después; aclarar que procesos externos y asignación del FS pueden afectar la diferencia. No prometer una cifra exacta.
+- Archivos cero, objetos especiales, errores de permisos, nombres no UTF-8 y profundidad extrema deben representarse o informar por separado; no confundir desconocido con cero.
+- Límite de recursos, cancelación y resultados parciales explícitos; no seguir dispositivos, sockets, FIFOs ni pseudoarchivos como archivos normales.
+
+## 4. Persistencia
+Formato binario compacto versionado (candidato: serde + bincode con límites de deserialización); configuración y perfiles JSON. Índices por volumen/raíz/alcance. Ejemplo lógico:
+```text
+data/
+  config.json
+  input-profiles/
+  cache/
+    <volume-root-key>.idx
+```
+La ubicación física se determinará por plataforma y permisos. No escribir firmware ni almacenar archivos cacheados dentro de árboles que se contabilizan; si inevitable, excluir la ruta y protegerla. La caché no es autoridad para borrado.
+
+- Validar cabecera, versión, tamaño, IDs, integridad y relaciones padre/hijo; no confiar en datos manipulados. Caché ausente/corrupta/incompatible: informar, invalidar y reconstruir bajo demanda; no borrar archivos del usuario.
+- Guardar únicamente si hubo cambios relevantes, agrupando escrituras y al cierre limpio; autoguardado diferido configurable si la sesión es larga. No persistir cada evento.
+- Escribir a temporal en el mismo directorio, validar, flush/sync según soporte y reemplazar de forma segura específica de plataforma, conservar versión anterior si falla. FAT/exFAT y Windows pueden tener características distintas; no garantizar atomicidad ante corte de energía sin pruebas.
+- Al retirar o reemplazar volumen, invalidar referencias activas, no reutilizar caché de otra tarjeta. Si identidad persistente no se puede establecer, tratar caché como no confiable y solicitar verificación.
+- Estimación: 100.000 registros de 96 bytes representan unos 9,16 MiB de datos base; nombres, índices auxiliares y overhead en RAM pueden incrementar la cifra. Medir, no prometer compresión específica.
+- Priorizar lecturas de metadatos, evitar hashes/lectura completa para indexación ordinaria. El objetivo de reducir escaneos es principalmente latencia, energía y trabajo redundante; la lectura habitual de NAND es mucho menos problemática que ciclos de escritura/borrado. Evitar escrituras frecuentes de caché.
+
+## 5. Borrado seguro (requisito crítico)
+Tres etapas: plan no destructivo -> confirmación explícita -> ejecución validada. El MVP no necesita renombrar/mover ni papelera. Mover a papelera en la misma tarjeta no libera espacio; explicar que el borrado es permanente.
+
+### Plan y previsualización
+- Selección de archivo o carpeta existente dentro de una raíz de escritura aprobada. La raíz misma y sus ancestros no se pueden borrar.
+- Validar rutas mediante componentes y operación relativa al directorio, no prefijos de strings (ej. /roms_evil no pertenece a /roms).
+- Identificar volumen/raíz real, tipo, inodo/identidad cuando exista y recuento/tamaño estimado. Normalizar marcas duplicadas; si un directorio está marcado, no contar sus hijos otra vez.
+- No permitir borrar grupos virtuales, mountpoints, dispositivos, raíces, directorios protegidos, app ni su caché. No ejecutar sobre /, /storage, /boot, /etc, /usr, rutas de sistema o equivalentes. Proteger también sus aliases reales.
+- Carpetas sensibles de juegos (BIOS, saves, configuraciones de emuladores, ports): por defecto protegidas de borrado general cuando se identifican; definir política exacta y excepciones con el usuario después de inspeccionar ROCKNIX. No habilitar sobrescritura de protección del sistema en MVP.
+- Mostrar lista, ruta/volumen, número de elementos, tamaños, permanencia y alertas. Si hay errores o contenido desconocido impedir borrado recursivo hasta resolver.
+- Confirmar mediante modal con cancelación predeterminada y gesto deliberado (UI_SPEC). Si el contenido/alcance cambia tras previsualizar, cancelar y generar plan nuevo.
+
+### Ejecución
+- Revalidar cada target justo antes de operar: identidad real, volumen/montaje, pertenencia a raíz autorizada, permisos, tipo y plan. Si cambia o desaparece, no asumir que objeto nuevo es el autorizado.
+- Evitar escapes por symlinks, junctions, bind mounts y carreras de comprobación/uso (TOCTOU). canonicalize o comprobar un prefijo no basta. En Linux considerar recorrido relativo a descriptores con openat/openat2, O_NOFOLLOW y unlinkat, límites de montajes reales; disponibilidad kernel pendiente. En Windows usar operaciones verificadas con handles y controles de reparse points si es viable. Diseñar fallback que falle cerrado ante falta de garantías. Auditar implementación antes de habilitar escritura real.
+- Borrar enlace simbólico explícitamente seleccionado solo como enlace, nunca seguir su destino; mostrar esta distinción y bloquear enlaces protegidos/raíz. No seguir enlaces durante recorrido recursivo. No cruzar mountpoints, incluyendo bind mounts dentro del mismo dispositivo.
+- No usar rm -rf ni comandos shell construidos de rutas. No elevar permisos automáticamente. No intentar sobreescribir protecciones.
+- Serializar mutaciones de una raíz y escaneos solapados. Mantener UI disponible y mostrar progreso. Cancelación detiene tareas posteriores, pero no restaura eliminaciones completadas; evitar prometer rollback.
+- Registrar resultados reales por elemento; errores parciales, cambios externos y desmontaje invalidan rama y bloquean siguientes acciones de riesgo. Nunca actualizar todo como borrado si falló una parte.
+
+## 6. Pruebas y verificación
+En tempdir exclusivo, con archivos ficticios, no usar directorios del usuario ni discos reales. Probar primera carga, caché reabierta sin escaneo completo, modificaciones profundas no detectables superficialmente, sustitución de volumen/identidad simulada, caché truncada/malformada, cancelación, acceso denegado, symlink externo/circular/roto, junctions Windows cuando disponibles, hardlinks y doble marcado padre-hijo, montaje anidado simulado (prueba real solo en entorno aislado autorizado), rutas engañosas y operaciones parciales. Incluir simulación de sustitución de target entre plan y ejecución. No marcar como validadas garantías de carrera o montajes si solo se usaron mocks. En la consola probar únicamente una raíz temporal autorizada y backup si se realiza alguna escritura.
