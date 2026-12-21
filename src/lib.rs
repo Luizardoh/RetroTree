@@ -1,3 +1,6 @@
+pub mod filesystem;
+pub mod storage;
+
 /// Convert a signed SDL axis value into a digital direction with a dead zone.
 pub fn digital_axis(value: i16) -> i8 {
     const DEAD_ZONE: i16 = 16_000;

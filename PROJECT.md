@@ -10,6 +10,8 @@ En retroconsolas con microSD cuesta identificar qué juegos, carpetas y archivos
 Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquicos; navegar por carpetas, identificar elementos grandes y liberar espacio con eliminación individual o múltiple segura. Funcionar offline y sin escritorio Linux convencional.
 
 ## Requisitos acordados
+
+- Arquitectura híbrida aprobada el 21-12-2026. Escáner e índice propios, componentes reutilizables evaluados por separado y caché incremental propia en fase 3. Véase ARCHITECTURE.md y RESEARCH.md.
 - Destino inicial: retroconsola XF40H, SoC Rockchip RK3326, arquitectura ARM64, ROCKNIX. Confirmar versión, nombre de dispositivo, resolución, ABI y backend gráfico reales.
 - Rust + SDL2, compilación nativa. Desarrollo inicial Windows x64 y validación/compilación Linux ARM64 posterior desde laptop Linux Mint. No WSL/Ubuntu.
 - Mandos digitales: D-pad (4 direcciones), ABXY, L1/R1, L2/R2, Start y Select (10 botones físicos aparte de la cruceta). No exigir analógicos.

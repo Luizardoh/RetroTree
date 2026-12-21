@@ -7,10 +7,13 @@ use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::video::FullscreenType;
 
+mod scan_diagnostic;
+
 const REFERENCE_WIDTH: u32 = 640;
 const REFERENCE_HEIGHT: u32 = 360;
 
 fn main() -> Result<(), String> {
+    let (scan_root, smoke_test) = scan_diagnostic::parse_args()?;
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let joystick_subsystem = sdl.joystick()?;
@@ -33,6 +36,9 @@ fn main() -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     let mut event_pump = sdl.event_pump()?;
+    let events = sdl.event()?;
+    let mut scan_view = scan_root.map(scan_diagnostic::ScanView::new);
+    let mut smoke = smoke_test.then(scan_diagnostic::Smoke::default);
     let mut joysticks = Vec::new();
     let mut last_input = String::from("ESPERANDO ENTRADA");
     let mut running = true;
@@ -45,14 +51,29 @@ fn main() -> Result<(), String> {
     }
 
     while running {
+        if let Some(view) = &mut scan_view {
+            view.poll();
+            if let Some(smoke) = &mut smoke {
+                smoke.drive(view, &mut canvas, &events)?;
+            }
+        }
         for event in event_pump.poll_iter() {
+            if let Some(smoke) = &mut smoke {
+                smoke.observe(&event);
+            }
             match event {
                 Event::Quit { .. } => running = false,
                 Event::KeyDown {
                     keycode: Some(Keycode::Escape),
                     repeat: false,
                     ..
-                } => running = false,
+                } => {
+                    if let Some(view) = scan_view.as_mut().filter(|view| view.is_running()) {
+                        view.cancel();
+                    } else {
+                        running = false;
+                    }
+                }
                 Event::KeyDown {
                     keycode: Some(key),
                     repeat: false,
@@ -69,6 +90,13 @@ fn main() -> Result<(), String> {
                         }
                     } else {
                         last_input = format!("TECLADO: {}", key_name(key));
+                        if let Some(view) = &mut scan_view {
+                            match key {
+                                Keycode::C => view.cancel(),
+                                Keycode::R if !view.is_running() => view.restart(),
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 Event::ControllerDeviceAdded { which, .. } => {
@@ -83,7 +111,12 @@ fn main() -> Result<(), String> {
                     last_input = format!("MANDO DESCONECTADO ID {which}");
                 }
                 Event::ControllerButtonDown { which, button, .. } => {
-                    last_input = format!("MANDO {which}: {button:?} PULSADO")
+                    last_input = format!("MANDO {which}: {button:?} PULSADO");
+                    if button == sdl2::controller::Button::B
+                        && let Some(view) = &mut scan_view
+                    {
+                        view.cancel();
+                    }
                 }
                 Event::ControllerButtonUp { which, button, .. } => {
                     last_input = format!("MANDO {which}: {button:?} SOLTADO")
@@ -116,7 +149,17 @@ fn main() -> Result<(), String> {
                 _ => {}
             }
         }
-        render(&mut canvas, &last_input, joysticks.len());
+        if let Some(view) = &scan_view {
+            view.render(&mut canvas, &last_input);
+        } else {
+            render(&mut canvas, &last_input, joysticks.len());
+        }
+        if let Some(smoke) = &mut smoke
+            && let Some(view) = &scan_view
+            && smoke.finish(view)?
+        {
+            return Ok(());
+        }
         std::thread::sleep(Duration::from_millis(8));
     }
     Ok(())
@@ -248,28 +291,29 @@ fn draw_text(
     value: &str,
     color: Color,
 ) {
-    let pixel = scale.max(1.0).round() as i32;
+    let mut pixels = Vec::new();
     let mut cx = x;
     for ch in value.chars() {
         for (row, bits) in glyph(ch).iter().enumerate() {
             for col in 0..5 {
                 if bits & (1 << (4 - col)) != 0 {
-                    rect(
-                        canvas,
-                        ox,
-                        oy,
-                        scale,
-                        cx + col * pixel,
-                        y + row as i32 * pixel,
-                        pixel,
-                        pixel,
-                        color,
-                    );
+                    let left = (ox + (cx + col) as f32 * scale).round() as i32;
+                    let top = (oy + (y + row as i32) as f32 * scale).round() as i32;
+                    let right = (ox + (cx + col + 1) as f32 * scale).round() as i32;
+                    let bottom = (oy + (y + row as i32 + 1) as f32 * scale).round() as i32;
+                    pixels.push(Rect::new(
+                        left,
+                        top,
+                        (right - left).max(1) as u32,
+                        (bottom - top).max(1) as u32,
+                    ));
                 }
             }
         }
-        cx += 6 * pixel;
+        cx += 6;
     }
+    canvas.set_draw_color(color);
+    let _ = canvas.fill_rects(&pixels);
 }
 
 fn key_name(key: Keycode) -> &'static str {
@@ -335,6 +379,13 @@ fn glyph(ch: char) -> [u8; 7] {
         '-' => [0, 0, 0, 31, 0, 0, 0],
         '#' => [10, 31, 10, 10, 31, 10, 0],
         '.' => [0, 0, 0, 0, 0, 12, 12],
+        '\\' => [16, 8, 8, 4, 2, 2, 1],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        '*' => [0, 21, 14, 31, 14, 21, 0],
+        '%' => [25, 25, 2, 4, 8, 19, 19],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
         _ => [0; 7],
     }
 }

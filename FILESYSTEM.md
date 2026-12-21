@@ -1,5 +1,21 @@
 # RetroTree — almacenamiento, indexación y seguridad (v0.1)
 
+## Implementación aprobada para fase 2
+
+El escáner propio trabaja en un hilo dedicado y publica progreso agrupado como máximo una vez cada 50 ms. La cancelación se comprueba entre lecturas. Una llamada de I/O bloqueada puede retrasarla. El resultado distingue completo, parcial y cancelado.
+
+El índice conserva nombres nativos y referencias entre nodos. Los tamaños lógicos se agregan sin contar dos veces enlaces duros cuando existe identidad. Los tamaños asignados desconocidos se representan como tales. Se limitan profundidad, nodos y muestras de errores. Los enlaces no se recorren.
+
+Linux usa rustix para abrir directorios relativos a descriptores sin seguir enlaces, comprobar dispositivo y consultar mountinfo. Las aperturas de subdirectorios usan openat2 con NO_XDEV y NO_SYMLINKS para impedir cruces de montajes, incluidos bind mounts posteriores a la captura. Si el kernel no lo admite, la rama queda incompleta. Su funcionamiento en ROCKNIX requiere validación. Windows comprueba puntos de reanálisis y contención antes de abrir cada directorio. La API basada en rutas conserva una carrera ante renombrados concurrentes. La identidad y asignación física no están disponibles en el adaptador Windows actual. Ambos adaptadores son de solo lectura.
+
+### Requisito Linux y alternativa propuesta
+
+openat2 requiere Linux 5.6 o posterior y permiso para la llamada. El kernel o un filtro seccomp pueden rechazarla. La versión real de ROCKNIX está pendiente de comprobar. La implementación actual falla de forma segura y comunica el error.
+
+Una alternativa para kernels anteriores sería abrir cada componente individual con openat, O_DIRECTORY, O_NOFOLLOW y O_CLOEXEC desde el descriptor padre. Antes de enumerar cada descriptor abierto, comparar su mnt_id de /proc/self/fdinfo con el de la raíz autorizada. El campo existe desde Linux 3.15. Comprobar también st_dev. El descriptor fija el objeto inspeccionado y el identificador distingue bind mounts del mismo dispositivo. Si falta procfs, mnt_id o cualquier comprobación falla, cerrar el descriptor y marcar la rama incompleta. Requiere pruebas de montajes y carreras antes de habilitarse. Esta alternativa todavía no está implementada.
+
+Referencias [openat2(2)](https://man7.org/linux/man-pages/man2/openat2.2.html) y [proc_pid_fdinfo(5)](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html).
+
 ## 1. Raíces y montajes
 - En ROCKNIX, la vista de inicio es siempre /roms/; si no existe o no está montada como se espera, mostrar estado y selector de raíces, sin caer automáticamente en /.
 - Detectar /roms2/ si está disponible y ofrecerla como raíz adicional. No asumir que es otro dispositivo: puede ser alias, bind mount, ruta distinta del mismo volumen o enlace. No mostrarla duplicada si representa exactamente lo mismo.

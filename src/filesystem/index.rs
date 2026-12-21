@@ -1,0 +1,217 @@
+use crate::storage::{Entry, EntryKind};
+use std::ffi::OsString;
+use std::mem::size_of;
+use std::path::PathBuf;
+
+pub type NodeId = u32;
+pub const NONE: NodeId = u32::MAX;
+
+#[derive(Debug)]
+pub struct Node {
+    pub name: OsString,
+    pub parent: NodeId,
+    pub first_child: NodeId,
+    pub next_sibling: NodeId,
+    pub kind: EntryKind,
+    /// File size or sum of known, uniquely accounted descendants.
+    pub logical: u64,
+    pub allocated: Option<u64>,
+    pub modified_seconds: Option<u64>,
+    pub complete: bool,
+    pub counted: bool,
+}
+
+#[derive(Debug)]
+pub struct Index {
+    nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryUsage {
+    pub node_capacity_bytes: usize,
+    pub name_capacity_bytes: usize,
+}
+
+#[derive(Debug)]
+pub struct DirectorySummary {
+    pub name: OsString,
+    pub logical: u64,
+    pub allocated: Option<u64>,
+    pub complete: bool,
+}
+
+impl Index {
+    pub(crate) fn new(name: OsString) -> Self {
+        Self {
+            nodes: vec![Node {
+                name,
+                parent: NONE,
+                first_child: NONE,
+                next_sibling: NONE,
+                kind: EntryKind::Directory,
+                logical: 0,
+                allocated: Some(0),
+                modified_seconds: None,
+                complete: true,
+                counted: true,
+            }],
+        }
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    /// Reconstruct a relative path only when a directory must be opened.
+    pub fn relative_path(&self, mut id: NodeId) -> PathBuf {
+        let mut parts = Vec::new();
+        while self.nodes[id as usize].parent != NONE {
+            let node = &self.nodes[id as usize];
+            parts.push(&node.name);
+            id = node.parent;
+        }
+        parts.into_iter().rev().collect()
+    }
+
+    pub fn memory_usage(&self) -> MemoryUsage {
+        MemoryUsage {
+            node_capacity_bytes: self.nodes.capacity() * size_of::<Node>(),
+            name_capacity_bytes: self.nodes.iter().map(|n| n.name.capacity()).sum(),
+        }
+    }
+
+    /// Bounded selection, called on the worker after aggregation.
+    pub(crate) fn top_directories(&self, limit: usize) -> Vec<DirectorySummary> {
+        let mut top: Vec<DirectorySummary> = Vec::new();
+        let mut id = self.nodes[0].first_child;
+        while id != NONE {
+            let node = &self.nodes[id as usize];
+            if node.kind == EntryKind::Directory {
+                let pos = top.partition_point(|item| item.logical >= node.logical);
+                if pos < limit {
+                    top.insert(
+                        pos,
+                        DirectorySummary {
+                            name: node.name.clone(),
+                            logical: node.logical,
+                            allocated: node.allocated,
+                            complete: node.complete,
+                        },
+                    );
+                    top.truncate(limit);
+                }
+            }
+            id = node.next_sibling;
+        }
+        top
+    }
+
+    pub(crate) fn add(&mut self, parent: NodeId, entry: Entry, counted: bool) -> NodeId {
+        let id = self.nodes.len() as NodeId;
+        let next = self.nodes[parent as usize].first_child;
+        self.nodes.push(Node {
+            name: entry.name,
+            parent,
+            first_child: NONE,
+            next_sibling: next,
+            kind: entry.kind,
+            logical: if entry.kind == EntryKind::File {
+                entry.logical.unwrap_or(0)
+            } else {
+                0
+            },
+            allocated: match entry.kind {
+                EntryKind::File => entry.allocated,
+                EntryKind::Unknown | EntryKind::Boundary => None,
+                _ => Some(0),
+            },
+            modified_seconds: entry.modified_seconds,
+            complete: !matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
+                && (entry.kind != EntryKind::File || entry.logical.is_some()),
+            counted,
+        });
+        self.nodes[parent as usize].first_child = id;
+        id
+    }
+
+    pub(crate) fn mark_incomplete(&mut self, id: NodeId) {
+        self.nodes[id as usize].complete = false;
+    }
+
+    pub(crate) fn aggregate(&mut self) {
+        // Children are always appended after their parents.
+        for id in (1..self.nodes.len()).rev() {
+            let node = &self.nodes[id];
+            let (parent, logical, allocated, complete, counted) = (
+                node.parent as usize,
+                node.logical,
+                node.allocated,
+                node.complete,
+                node.counted,
+            );
+            let parent = &mut self.nodes[parent];
+            if counted {
+                if let Some(sum) = parent.logical.checked_add(logical) {
+                    parent.logical = sum;
+                } else {
+                    parent.logical = u64::MAX;
+                    parent.complete = false;
+                }
+                parent.allocated = parent
+                    .allocated
+                    .and_then(|a| allocated.and_then(|b| a.checked_add(b)));
+            }
+            parent.complete &= complete;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: EntryKind, logical: Option<u64>, allocated: Option<u64>) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+            logical,
+            allocated,
+            identity: None,
+            links: None,
+            modified_seconds: None,
+        }
+    }
+
+    #[test]
+    fn aggregates_logical_and_allocated_without_inventing_unknown_sizes() {
+        let mut index = Index::new("root".into());
+        let dir = index.add(0, entry("dir", EntryKind::Directory, None, None), true);
+        index.add(
+            dir,
+            entry("file", EntryKind::File, Some(7), Some(512)),
+            true,
+        );
+        index.aggregate();
+        assert_eq!(index.nodes()[0].logical, 7);
+        assert_eq!(index.nodes()[0].allocated, Some(512));
+
+        let mut unknown = Index::new("root".into());
+        unknown.add(0, entry("file", EntryKind::File, Some(9), None), true);
+        unknown.aggregate();
+        assert_eq!(unknown.nodes()[0].allocated, None);
+    }
+
+    #[test]
+    fn top_directories_are_sorted_and_bounded() {
+        let mut index = Index::new("root".into());
+        let small = index.add(0, entry("small", EntryKind::Directory, None, None), true);
+        let large = index.add(0, entry("large", EntryKind::Directory, None, None), true);
+        index.add(small, entry("a", EntryKind::File, Some(3), None), true);
+        index.add(large, entry("b", EntryKind::File, Some(8), None), true);
+        index.aggregate();
+        let top = index.top_directories(1);
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].name, "large");
+        assert_eq!(top[0].logical, 8);
+    }
+}

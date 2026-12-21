@@ -1,7 +1,7 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
-Estado: fase 1 aceptada por el usuario en Windows; compilaciones debug/release y validaciones Cargo aprobadas. WASD, F11, ajuste visual vertical y cierre manual confirmados. Detección y verificación de botones de mando físico aplazadas, siguen pendientes. No se ha realizado commit.
+Estado: fase 2 cerrada provisionalmente por autorización del usuario basándose en las pruebas automatizadas. La validación manual Windows sigue pendiente. Fase 1 aceptada en Windows con pruebas de mando físico aplazadas.
 
 ## Estado confirmado por el usuario
 | Elemento | Resultado |
@@ -22,7 +22,7 @@ Estado: fase 1 aceptada por el usuario en Windows; compilaciones debug/release y
 ## Estado de fases
 - [x] Fase 0: preparación entorno básico Windows.
 - [x] Fase 1: proyecto Cargo y diagnóstico SDL2 en Windows (debug/release, fmt, clippy, test aprobados; WASD/F11/redimensionado vertical/cierre manual probados; mando/botones físicos pendientes).
-- [ ] Fase 2: escáner de solo lectura.
+- [x] Fase 2: cierre provisional del escáner y diagnóstico SDL en Windows. Validación manual pendiente.
 - [ ] Fase 3: caché e incremental.
 - [ ] Fase 4: Treemap/UI.
 - [ ] Fase 5: borrado seguro en fixtures.
@@ -30,7 +30,7 @@ Estado: fase 1 aceptada por el usuario en Windows; compilaciones debug/release y
 - [ ] Fase 7: ROCKNIX, hardware y paquete.
 - [ ] Fase 8: evolución.
 
-Se completó la fase 1 de diagnóstico SDL2 en Windows; los resultados y límites de la validación están registrados abajo. No se ha implementado escáner ni se ha probado ARM64/ROCKNIX.
+Se completó la fase 1 de diagnóstico SDL2 en Windows. La fase 2 dispone de escáner y diagnóstico integrado. ARM64/ROCKNIX siguen sin validar.
 
 ## Registro de decisiones
 | Decisión | Estado |
@@ -49,19 +49,19 @@ Se completó la fase 1 de diagnóstico SDL2 en Windows; los resultados y límite
 | Biblioteca combinada, agrupación tipos, mover/copiar/renombrar | Fuera del MVP propuesto |
 
 ## Riesgos abiertos
-- Compatibilidad SDL2 con CMake 4.x, y dependencias nativas para release Windows.
+- CMake 4.4.4: bundled SDL2 se compiló en Windows con `CMAKE_POLICY_VERSION_MINIMUM=3.5`; otras plataformas/targets todavía requieren validación.
 - Compilación/ejecución Linux ARM64 y ROCKNIX no validadas: kernel, glibc/ABI, sysroot, librerías SDL2, backend gráfico, permisos y mapeo físico del mando todavía requieren inspección en Linux Mint y hardware destino.
 - Layout y fuentes legibles en pantalla real; mapeos de mandos heterogéneos.
 - Identidad de SD e inconsistencias mientras la aplicación está cerrada; caché no acredita estado actual.
 - Garantías de borrado frente a symlinks, mountpoints y cambios concurrentes. Requiere diseño/pruebas específicos por plataforma.
-- RAM y velocidad con bibliotecas grandes todavía sin medición.
+- Rendimiento medido en fixtures Windows hasta 100.000 archivos. Rendimiento en hardware real pendiente.
 
 ## Próxima tarea
-Próxima: iniciar fase 2 de escaneo de solo lectura tras confirmar el commit de fase 1; conservar pruebas de mando pendientes y no avanzar a fase 3.
+Completar la validación manual de fase 2 con benchmarks/phase2-manual.md cuando el usuario tenga acceso al equipo. Validar Linux y sus límites de montaje cuando haya un entorno disponible. Fase 3 pendiente de autorización.
 
-## Fase 1 — validación SDL2 Windows
+## Fase 1 — validación SDL2 Windows (registro histórico)
 Aceptación del usuario: 2026-12-21. La detección de mando físico y la verificación de sus botones quedan aplazadas, no aprobadas.
-- Archivos: Cargo.toml/Cargo.lock, `.cargo/config.toml`, `src/main.rs`, `src/lib.rs`, `.gitignore`. Se conservó el repositorio y documentación existentes; no se creó otro repositorio ni se realizó commit.
+- Archivos: Cargo.toml/Cargo.lock, `.cargo/config.toml`, `src/main.rs`, `src/lib.rs`, `.gitignore` y PROGRESS.md. No se creó otro repositorio ni se modificaron archivos externos al proyecto.
 - Estrategia: crate `sdl2` 0.38.0 fijado exacto, feature `bundled` + `static-link`; `sdl2-sys` 0.38.1 fijado en Cargo.lock. SDL2 se compila desde el código incluido, con CMake/MSVC; interfaz usa fuente bitmap propia, sin crate de fuentes adicional.
 - Dependencias directas de la app: solo `sdl2`. Dependencias de build: CMake crate, `cc`, MSVC y CMake instalado; no se instaló software.
 - Entorno detectado: rustc/cargo 1.97.1, target `x86_64-pc-windows-msvc`, VS Community 2022 / MSVC 19.44, CMake 4.4.4, Git 2.53.0.windows.3 en la terminal usada (el dato histórico 2.55.0.windows.3 de la tabla anterior no fue reconfirmado en esta fase).
@@ -71,11 +71,11 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - `cargo test`: aprobado, 3 pruebas (dead zone/eje digital y escala de UI); sin pruebas de integración SDL automatizadas.
 - `cargo build`: aprobado. Ejecutable `target/debug/retrotree.exe` (3,080,704 bytes en la comprobación).
 - `cargo build --release`: aprobado. Ejecutable `target/release/retrotree.exe` (3,008,000 bytes). `dumpbin /dependents` no mostró `SDL2.dll`; SDL2 está enlazado estáticamente. Siguen apareciendo dependencias de runtime de Windows/VC++.
-- Ejecución visual: se lanzó el binario debug y se confirmó que abre una ventana SDL2 800×488 con título, texto bitmap, bloques de colores ficticios y estado de mandos. En la comprobación final el proceso ya había terminado con exit code 0; no se verificó qué acción lo cerró.
+- Ejecución visual/cierre: el usuario confirmó que ventana SDL abre, probó el escalado vertical y cerró manualmente sin problemas.
 - Implementado: ventana redimensionable, F11 alterna pantalla completa, bloques de prueba, bitmap font mínima, detección/apertura de joysticks, eventos de botones SDL game-controller y botones joystick físicos (índice), hats y ejes, umbral digital con dead zone, teclado (flechas/WASD, Enter/Space, X/B/Y, Q/E, Z/C, Tab, M, F11, Escape). No lee el sistema de archivos.
 - Matriz de validación del usuario: [x] build debug; [x] build release; [x] fmt; [x] clippy; [x] test; [x] navegación WASD; [x] pantalla completa F11; [x] ajuste vertical sin desbordamiento (escala uniforme, con bandas/espacio vacío); [ ] detección de mando; [ ] verificación de botones físicos; [x] cierre manual limpio.
 - Fuera de alcance/no validado: escáner, caché, archivos, treemap real, ARM64, Linux Mint, ROCKNIX, rendimiento en consola y mapeos físicos específicos. La prueba Windows no acredita compatibilidad con ROCKNIX.
-- Próxima acción: revisión/prueba manual de fase 1 por el usuario. Esperar aprobación antes de pasar a fase 2.
+- Próxima acción: iniciar fase 2 tras completar el commit de aceptación; detección y verificación de botones físicos quedan aplazadas y no aprobadas.
 
 ## Plantilla de actualización de Hermes
 ### AAAA-MM-DD — fase / tarea
@@ -87,3 +87,45 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Decisiones aprobadas o propuestas:
 - Estado de aceptación:
 - Próxima acción:
+
+## 2026-12-21 — evaluación de reutilización (registro histórico)
+
+- Fase 2 pausada según el traspaso de contexto. Investigación y resultados en RESEARCH.md.
+- Duit: 5 pruebas del lector aprobadas en Windows con `--ignore-rust-version`; el escáner no compila en Windows por APIs Unix. Lintree: pruebas del treemap aprobadas.
+- Se midieron un lector sintético y una referencia Rust de solo lectura con fixtures propios. Las mediciones no son directamente comparables.
+- Sin cambios a las dependencias de la aplicación. ARM64, ROCKNIX, cancelación y actualización incremental siguen pendientes.
+- Próximo paso sujeto a aprobación de la estrategia propuesta en RESEARCH.md.
+
+### Evaluación del motor híbrido
+
+- Se verificó compilación independiente de duit-format en Windows con la excepción de versión Rust documentada.
+- Se probaron dos casos de streemap 0.1.0 en release en un proyecto aislado. Recomendación y límites en RESEARCH.md.
+- Se propone escáner e índice mutable propios, lector Duit opcional, streemap como primera opción para Treemap y adaptadores por plataforma.
+- Sin cambios al código de aplicación ni a sus dependencias. Fase 2 pendiente de aprobar la estrategia.
+
+## 2026-12-21 — fase 2, implementación para revisión (registro histórico)
+
+- Arquitectura híbrida aprobada por el usuario. Investigación conservada en RESEARCH.md. Decisiones reflejadas en ARCHITECTURE.md, PROJECT.md y FILESYSTEM.md.
+- Motor de solo lectura con worker, cancelación cooperativa, progreso agrupado, límites de profundidad/nodos/errores, resultados completos/parciales/cancelados e índice jerárquico con nombres nativos. No almacena rutas absolutas por nodo.
+- StorageAdapter común. Windows comprueba reparse points y contención. Linux usa rustix 1.1.6 para descriptores, openat2 y límites de montaje. No se añadió código unsafe propio.
+- Windows carece aún de identidad de archivo y tamaño asignado en el adaptador. No puede deduplicar hardlinks allí. Su lectura por rutas conserva una carrera ante renombrados concurrentes. Linux/ARM64 y ROCKNIX requieren compilación y pruebas reales. openat2 puede fallar si el kernel no lo admite.
+- Windows x64, Rust 1.97.1, CMake 4.4.4. `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test` aprobados en la verificación registrada. CMake requiere su ruta disponible en PATH en esta terminal.
+- Última verificación Windows con 4 pruebas unitarias y 6 de integración. `cargo build` y `cargo build --release` aprobados. El resultado expone si el adaptador puede identificar enlaces duros para que la interfaz pueda advertir sobre el conteo por entrada.
+- Benchmarks release con tres iteraciones por tamaño, tamaños variados, nombres largos y 24 niveles. Resumen y metodología en benchmarks/phase2-windows.md. Medianas iniciales de 168,537 ms, 547,902 ms y 9.684,648 ms. Cancelación medida al inicio, sin garantía frente a I/O bloqueado.
+- Sin caché persistente, compresión, borrado ni cambios al diagnóstico SDL. No se realizó commit. Fase 2 pendiente de revisión del usuario. No se avanzó a fase 3.
+
+## 2026-12-21 — integración SDL y revisión de fase 2
+
+- El usuario aprobó provisionalmente arquitectura y rendimiento. Se integró el escáner en el diagnóstico SDL con ruta explícita, progreso, tamaños, velocidad, errores y directorios ordenados.
+- C o Escape cancelan; R repite al terminar. Sin argumentos se conserva el diagnóstico original sin escaneo.
+- `./scripts/sdl-scan-smoke.ps1` aprobado en Windows con 10.000 archivos sintéticos. Se observaron eventos SDL de redimensionado, teclado y cancelación durante el escaneo. La validación visual manual del usuario sigue pendiente.
+- Se documentaron requisitos de openat2 y una alternativa propuesta basada en descriptores y mnt_id. La alternativa aún no está implementada. Linux sigue sin compilarse ni probarse en este entorno.
+- Cobertura y pendientes en benchmarks/phase2-coverage.md. Instrucciones en benchmarks/phase2-manual.md.
+- Verificación final Windows con Rust 1.97.1, CMake 4.4.4. `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (14 pruebas), `cargo build` y `cargo build --release` aprobados. Generador manual probado con cinco archivos sintéticos.
+- Sin caché, Treemap definitivo, operaciones destructivas ni commit. Esperar confirmación manual antes del cierre.
+
+## 2026-12-21 — cierre provisional de fase 2
+
+- El usuario autoriza el cierre provisional con base en las pruebas automatizadas. La validación manual de Windows permanece pendiente por falta de acceso físico al equipo.
+- Se conservan los resultados de fmt, Clippy, 14 pruebas, builds debug/release y smoke SDL registrados en la entrada anterior.
+- Linux/ARM64 y ROCKNIX siguen sin validar. No se ha avanzado a fase 3. La guía manual permanece en benchmarks/phase2-manual.md.
