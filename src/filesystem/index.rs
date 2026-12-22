@@ -1,12 +1,14 @@
-use crate::storage::{Entry, EntryKind};
+use crate::storage::{Entry, EntryKind, FileIdentity};
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::path::PathBuf;
 
 pub type NodeId = u32;
 pub const NONE: NodeId = u32::MAX;
+mod updates;
+pub use updates::Changes;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Node {
     pub name: OsString,
     pub parent: NodeId,
@@ -16,14 +18,19 @@ pub struct Node {
     /// File size or sum of known, uniquely accounted descendants.
     pub logical: u64,
     pub allocated: Option<u64>,
-    pub modified_seconds: Option<u64>,
+    pub modified_ns: Option<u64>,
     pub complete: bool,
     pub counted: bool,
+    pub(crate) link_identity: Option<FileIdentity>,
+    pub(crate) own_complete: bool,
+    pub verified_at: Option<u64>,
 }
 
 #[derive(Debug)]
 pub struct Index {
-    nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
+    free: Vec<NodeId>,
+    has_links: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +47,64 @@ pub struct DirectorySummary {
     pub complete: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct IndexStats {
+    pub files: u64,
+    pub directories: u64,
+    pub logical: u64,
+    pub allocated: Option<u64>,
+}
+
 impl Index {
+    pub(crate) fn try_add(&mut self, parent: NodeId, entry: Entry) -> std::io::Result<NodeId> {
+        self.nodes.try_reserve(1).map_err(std::io::Error::other)?;
+        Ok(self.add(parent, entry, true))
+    }
+    pub fn statistics(&self) -> IndexStats {
+        let mut files = 0;
+        let mut directories = 0;
+        let mut pending = vec![0];
+        while let Some(id) = pending.pop() {
+            let n = &self.nodes[id as usize];
+            match n.kind {
+                EntryKind::File => files += 1,
+                EntryKind::Directory => directories += 1,
+                _ => {}
+            }
+            let mut child = n.first_child;
+            while child != NONE {
+                pending.push(child);
+                child = self.nodes[child as usize].next_sibling;
+            }
+        }
+        IndexStats {
+            files,
+            directories,
+            logical: self.nodes[0].logical,
+            allocated: self.nodes[0].allocated,
+        }
+    }
+    pub fn directories(&self, path: &std::path::Path) -> Vec<DirectorySummary> {
+        let Some(id) = self.find(path) else {
+            return Vec::new();
+        };
+        let mut child = self.nodes[id as usize].first_child;
+        let mut dirs = Vec::new();
+        while child != NONE {
+            let n = &self.nodes[child as usize];
+            if n.kind == EntryKind::Directory {
+                dirs.push(DirectorySummary {
+                    name: n.name.clone(),
+                    logical: n.logical,
+                    allocated: n.allocated,
+                    complete: n.complete,
+                });
+            }
+            child = n.next_sibling;
+        }
+        dirs.sort_unstable_by(|a, b| b.logical.cmp(&a.logical).then_with(|| a.name.cmp(&b.name)));
+        dirs
+    }
     pub(crate) fn new(name: OsString) -> Self {
         Self {
             nodes: vec![Node {
@@ -51,10 +115,15 @@ impl Index {
                 kind: EntryKind::Directory,
                 logical: 0,
                 allocated: Some(0),
-                modified_seconds: None,
+                modified_ns: None,
                 complete: true,
                 counted: true,
+                link_identity: None,
+                own_complete: true,
+                verified_at: None,
             }],
+            free: Vec::new(),
+            has_links: false,
         }
     }
 
@@ -107,6 +176,9 @@ impl Index {
     }
 
     pub(crate) fn add(&mut self, parent: NodeId, entry: Entry, counted: bool) -> NodeId {
+        self.has_links |= entry.kind == EntryKind::File
+            && entry.links.is_some_and(|n| n > 1)
+            && entry.identity.is_some();
         let id = self.nodes.len() as NodeId;
         let next = self.nodes[parent as usize].first_child;
         self.nodes.push(Node {
@@ -125,10 +197,18 @@ impl Index {
                 EntryKind::Unknown | EntryKind::Boundary => None,
                 _ => Some(0),
             },
-            modified_seconds: entry.modified_seconds,
+            modified_ns: entry.modified_ns,
             complete: !matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
                 && (entry.kind != EntryKind::File || entry.logical.is_some()),
             counted,
+            link_identity: if entry.kind == EntryKind::File && entry.links.is_some_and(|n| n > 1) {
+                entry.identity
+            } else {
+                None
+            },
+            own_complete: !matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
+                && (entry.kind != EntryKind::File || entry.logical.is_some()),
+            verified_at: None,
         });
         self.nodes[parent as usize].first_child = id;
         id
@@ -136,6 +216,7 @@ impl Index {
 
     pub(crate) fn mark_incomplete(&mut self, id: NodeId) {
         self.nodes[id as usize].complete = false;
+        self.nodes[id as usize].own_complete = false;
     }
 
     pub(crate) fn aggregate(&mut self) {
@@ -178,7 +259,7 @@ mod tests {
             allocated,
             identity: None,
             links: None,
-            modified_seconds: None,
+            modified_ns: None,
         }
     }
 

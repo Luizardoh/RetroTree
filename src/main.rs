@@ -7,13 +7,16 @@ use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::video::FullscreenType;
 
+mod cache_diagnostic;
 mod scan_diagnostic;
 
 const REFERENCE_WIDTH: u32 = 640;
 const REFERENCE_HEIGHT: u32 = 360;
 
 fn main() -> Result<(), String> {
-    let (scan_root, smoke_test) = scan_diagnostic::parse_args()?;
+    let (scan_root, cache_dir, smoke_test, cache_smoke_test) = scan_diagnostic::parse_args()?;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    let scan_root = scan_root.or_else(|| Some(std::path::PathBuf::from("/roms")));
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let joystick_subsystem = sdl.joystick()?;
@@ -37,8 +40,20 @@ fn main() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let mut event_pump = sdl.event_pump()?;
     let events = sdl.event()?;
-    let mut scan_view = scan_root.map(scan_diagnostic::ScanView::new);
+    let mut cache_view = if !smoke_test {
+        scan_root
+            .clone()
+            .map(|root| cache_diagnostic::CacheView::new(root, cache_dir))
+    } else {
+        None
+    };
+    let mut scan_view = if smoke_test {
+        scan_root.map(scan_diagnostic::ScanView::new)
+    } else {
+        None
+    };
     let mut smoke = smoke_test.then(scan_diagnostic::Smoke::default);
+    let mut cache_smoke = cache_smoke_test.then(cache_diagnostic::CacheSmoke::default);
     let mut joysticks = Vec::new();
     let mut last_input = String::from("ESPERANDO ENTRADA");
     let mut running = true;
@@ -51,6 +66,15 @@ fn main() -> Result<(), String> {
     }
 
     while running {
+        if let Some(view) = &mut cache_view {
+            view.poll();
+            if let Some(smoke) = &mut cache_smoke {
+                smoke.drive(view, &mut canvas, &events)?;
+                if smoke.finished() {
+                    return Ok(());
+                }
+            }
+        }
         if let Some(view) = &mut scan_view {
             view.poll();
             if let Some(smoke) = &mut smoke {
@@ -58,6 +82,9 @@ fn main() -> Result<(), String> {
             }
         }
         for event in event_pump.poll_iter() {
+            if let Some(smoke) = &mut cache_smoke {
+                smoke.observe(&event);
+            }
             if let Some(smoke) = &mut smoke {
                 smoke.observe(&event);
             }
@@ -68,7 +95,9 @@ fn main() -> Result<(), String> {
                     repeat: false,
                     ..
                 } => {
-                    if let Some(view) = scan_view.as_mut().filter(|view| view.is_running()) {
+                    if let Some(view) = cache_view.as_mut().filter(|view| view.is_running()) {
+                        view.cancel();
+                    } else if let Some(view) = scan_view.as_mut().filter(|view| view.is_running()) {
                         view.cancel();
                     } else {
                         running = false;
@@ -90,6 +119,9 @@ fn main() -> Result<(), String> {
                         }
                     } else {
                         last_input = format!("TECLADO: {}", key_name(key));
+                        if let Some(view) = &mut cache_view {
+                            view.key(key);
+                        }
                         if let Some(view) = &mut scan_view {
                             match key {
                                 Keycode::C => view.cancel(),
@@ -112,6 +144,9 @@ fn main() -> Result<(), String> {
                 }
                 Event::ControllerButtonDown { which, button, .. } => {
                     last_input = format!("MANDO {which}: {button:?} PULSADO");
+                    if let Some(view) = &mut cache_view {
+                        view.button(button);
+                    }
                     if button == sdl2::controller::Button::B
                         && let Some(view) = &mut scan_view
                     {
@@ -149,7 +184,9 @@ fn main() -> Result<(), String> {
                 _ => {}
             }
         }
-        if let Some(view) = &scan_view {
+        if let Some(view) = &cache_view {
+            view.render(&mut canvas, &last_input);
+        } else if let Some(view) = &scan_view {
             view.render(&mut canvas, &last_input);
         } else {
             render(&mut canvas, &last_input, joysticks.len());

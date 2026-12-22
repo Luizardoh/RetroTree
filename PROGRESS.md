@@ -1,7 +1,7 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
-Estado: fase 2 cerrada provisionalmente por autorización del usuario basándose en las pruebas automatizadas. La validación manual Windows sigue pendiente. Fase 1 aceptada en Windows con pruebas de mando físico aplazadas.
+Estado: fase 3 cerrada provisionalmente por autorización del usuario. Fase 2 cerrada provisionalmente. La validación visual manual Windows sigue pendiente. Fase 1 aceptada en Windows con pruebas de mando físico aplazadas.
 
 ## Estado confirmado por el usuario
 | Elemento | Resultado |
@@ -23,7 +23,7 @@ Estado: fase 2 cerrada provisionalmente por autorización del usuario basándose
 - [x] Fase 0: preparación entorno básico Windows.
 - [x] Fase 1: proyecto Cargo y diagnóstico SDL2 en Windows (debug/release, fmt, clippy, test aprobados; WASD/F11/redimensionado vertical/cierre manual probados; mando/botones físicos pendientes).
 - [x] Fase 2: cierre provisional del escáner y diagnóstico SDL en Windows. Validación manual pendiente.
-- [ ] Fase 3: caché e incremental.
+- [x] Fase 3: cierre provisional de caché e indexación incremental. Validaciones de plataforma y hardware pendientes.
 - [ ] Fase 4: Treemap/UI.
 - [ ] Fase 5: borrado seguro en fixtures.
 - [ ] Fase 6: Linux/ARM64.
@@ -43,7 +43,8 @@ Se completó la fase 1 de diagnóstico SDL2 en Windows. La fase 2 dispone de esc
 | Eliminar archivos/carpetas, selección múltiple y protección | Acordada como alcance |
 | Nombre RetroTree | Nombre de trabajo |
 | Squarified Treemap | Propuesta técnica base |
-| Crates, formato binario versionado, fuentes, política exacta de caché | Por validar |
+| Caché binaria propia con diario y límites | Implementada en fase 3, pendiente de aprobación |
+| Fuentes finales y política adicional de caché | Por validar |
 | Mapa de botones, estilo, tabs, resolución mínima | Propuestas por aprobar |
 | Detección de montajes y links reales; SDK/ABI/backend SDL | Pendiente de inspección |
 | Biblioteca combinada, agrupación tipos, mover/copiar/renombrar | Fuera del MVP propuesto |
@@ -57,7 +58,7 @@ Se completó la fase 1 de diagnóstico SDL2 en Windows. La fase 2 dispone de esc
 - Rendimiento medido en fixtures Windows hasta 100.000 archivos. Rendimiento en hardware real pendiente.
 
 ## Próxima tarea
-Completar la validación manual de fase 2 con benchmarks/phase2-manual.md cuando el usuario tenga acceso al equipo. Validar Linux y sus límites de montaje cuando haya un entorno disponible. Fase 3 pendiente de autorización.
+Revisar fase 3 y realizar las validaciones manuales de Windows con benchmarks/phase2-manual.md y benchmarks/phase3-manual.md cuando haya acceso al equipo. Linux y ROCKNIX siguen pendientes de validación real.
 
 ## Fase 1 — validación SDL2 Windows (registro histórico)
 Aceptación del usuario: 2026-12-21. La detección de mando físico y la verificación de sus botones quedan aplazadas, no aprobadas.
@@ -129,3 +130,39 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - El usuario autoriza el cierre provisional con base en las pruebas automatizadas. La validación manual de Windows permanece pendiente por falta de acceso físico al equipo.
 - Se conservan los resultados de fmt, Clippy, 14 pruebas, builds debug/release y smoke SDL registrados en la entrada anterior.
 - Linux/ARM64 y ROCKNIX siguen sin validar. No se ha avanzado a fase 3. La guía manual permanece en benchmarks/phase2-manual.md.
+
+## 2026-12-21 — fase 3 para revisión
+
+- El commit de fase 2 es `e9dc219153f628cef41a1cf711a5580aa8138b08`. El repositorio estaba limpio al iniciar. La validación visual manual de Windows continúa pendiente.
+- Se implementaron base binaria versionada, diario de deltas, identidad por volumen y raíz, límites de lectura, bloqueo y recuperación de cola incompleta. El formato y la comparación de alternativas están en CACHE_FORMAT.md.
+- El diagnóstico SDL carga y verifica en workers. Smart verifica el listado inmediato al iniciar y navegar. Manual permite verificar bajo demanda. U actualiza recursivamente una rama y F reconstruye todo. Los datos no verificados pueden estar desactualizados.
+- Se conservan las limitaciones Windows sobre hardlinks, tamaño físico y carreras de rutas. Linux exige UUID verificable y continúa sin pruebas en este entorno. No se garantiza recuperación frente a cortes eléctricos reales.
+- Benchmarks release Windows con tres iteraciones por tamaño en benchmarks/phase3-windows.csv y benchmarks/phase3-windows.md. La caché del sistema operativo no se controló. Una actualización pequeña escribió 297 bytes. La comparación con el escaneo de la misma rama incluye el coste de persistencia e identidad solo en el incremental.
+- Pruebas automatizadas con fixtures temporales para carga, deltas, integridad, versión, identidad, cancelación, límites y agregados. La guía manual está en benchmarks/phase3-manual.md.
+- Windows x64: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (31 pruebas), `cargo build` y `cargo build --release` aprobados. Los smoke SDL de fase 2 y fase 3 observaron redimensionado, teclado y cancelación. El de fase 3 también verificó carga y actualización.
+- Sin caché comprimida, monitorización permanente, Treemap definitivo, operaciones destructivas ni commit de fase 3. Se espera aprobación del usuario.
+
+### Cobertura y pendientes
+
+- Ejecutadas en Windows pruebas de equivalencia, ausencia, versión, checksum, truncado, cola interrumpida, raíz incorrecta, bloqueo, cambios externos, renombrado, Unicode, tamaños, metadatos, límites, referencias inválidas, cancelación y carga sin recorrido completo.
+- Se verificó un fallo de rama mediante renombrado externo y se conservan las pruebas del escáner con errores simulados. Quedan pendientes permisos denegados reales, cortes eléctricos y montajes físicos.
+- La identidad de enlaces duros se probó con un adaptador simulado. Windows sigue sin exponer identidad de archivos ni tamaño físico. Linux requiere pruebas de persistencia en un volumen con UUID verificable; el directorio temporal puede carecer de él.
+- La validación manual visual de Windows sigue pendiente. La compilación y ejecución Linux/ARM64/ROCKNIX permanecen pendientes.
+
+### Revisión de rendimiento y robustez de fase 3
+
+- El usuario aprobó provisionalmente el formato base y diario, la arquitectura incremental y los modos. Esta entrada registra la revisión previa al cierre.
+- Lectura streaming con checksum incremental y validación provisional. Se eliminó la copia global de nombres durante la validación y se redujo la reproducción de deltas pequeños. Se mantienen límites y cancelación.
+- La compactación explícita K o L1 escribe una base v2 desde RAM y conserva fechas y completitud. Se lee v1 y se prueba su actualización a v2. No hay compactación automática.
+- Windows release, 1.000/10.000/100.000 archivos y tres iteraciones por escenario. En 100.000, el pico de carga pasó de 66,70 a 27,65 MiB y el tiempo de 195,15 a 170,22 ms. Una comparación adicional con el lector anterior reconstruido midió 39,29 MiB residentes frente a 27,73 MiB. Véase benchmarks/phase3-optimization.md y los CSV.
+- El diario de 1.000 cambios se reprodujo en 6,91 ms en una ejecución. Compactarlo escribió 62.719 B y tardó 34,65 ms. Los escaneos de ramas grandes siguen consultando cada entrada y el tiempo depende del ancho y del dispositivo.
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (34 pruebas), `cargo build` y `cargo build --release` aprobados en Windows. La comparación residente reconstruida incluye un checksum adicional y se usa como referencia de memoria.
+- Sin validación física FAT/exFAT, Linux/ARM64/ROCKNIX o corte eléctrico. La validación visual manual de Windows continúa pendiente. Sin commit ni avance a fase 4.
+
+### Cierre provisional de fase 3
+
+- El usuario acepta el formato binario v2 con base y diario, lectura streaming, optimización de memoria, actualización incremental, compactación manual y lectura de v1.
+- Se aceptan las 34 pruebas automatizadas y las comprobaciones de formato, Clippy y builds debug/release realizadas en Windows.
+- Se verificaron los informes y CSV de referencia y optimización en benchmarks/. Las series streaming contienen tres iteraciones por tamaño y escenario. La comparación de memoria residente usa un lector anterior reconstruido.
+- Permanecen pendientes la validación visual manual de Windows, Linux, ARM64, ROCKNIX, FAT/exFAT y recuperación ante cortes eléctricos reales.
+- Fase 4 pendiente de autorización. Guía manual en benchmarks/phase3-manual.md.

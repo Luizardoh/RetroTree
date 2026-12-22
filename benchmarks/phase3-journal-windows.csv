@@ -1,0 +1,5 @@
+"scenario","status","elapsed_ms","cache_bytes","written_bytes","initial_bytes","resident_bytes","peak_bytes","node_bytes","name_bytes"
+"journal_build","complete","66322.198","171719","109000","3678208","4513792","5394432","131072","15055"
+"journal_load","complete","6.911","171719","0","3674112","4116480","4251648","131072","15055"
+"compact","complete","34.652","62719","62719","3682304","4308992","4308992","131072","15055"
+"journal_compacted","complete","2.591","62719","0","3670016","4096000","4231168","131072","15055"

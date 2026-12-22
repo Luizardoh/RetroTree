@@ -22,10 +22,8 @@ impl WindowsStorage {
         }
         Ok(Self { root })
     }
-}
 
-impl StorageAdapter for WindowsStorage {
-    fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>> {
+    fn validated_path(&self, relative: &Path) -> io::Result<PathBuf> {
         validate_relative(relative)?;
         let mut path = self.root.clone();
         for part in relative.components() {
@@ -38,15 +36,29 @@ impl StorageAdapter for WindowsStorage {
                 ));
             }
         }
-        // Recheck containment before opening. Windows path-based reads retain a
-        // rename race; this read-only adapter must never authorize mutations.
         if !path.canonicalize()?.starts_with(&self.root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "root changed",
             ));
         }
+        Ok(path)
+    }
+}
+
+impl StorageAdapter for WindowsStorage {
+    fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>> {
+        let path = self.validated_path(relative)?;
         Ok(Box::new(WindowsDirectory(fs::read_dir(path)?)))
+    }
+
+    fn directory_stamp(&self, relative: &Path) -> io::Result<Option<u128>> {
+        let metadata = fs::symlink_metadata(self.validated_path(relative)?)?;
+        Ok(metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos()))
     }
 }
 
@@ -78,11 +90,11 @@ impl DirectoryReader for WindowsDirectory {
             allocated: None,
             identity: None,
             links: None,
-            modified_seconds: metadata
+            modified_ns: metadata
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs()),
+                .and_then(|d| u64::try_from(d.as_nanos()).ok()),
         }))
     }
 }

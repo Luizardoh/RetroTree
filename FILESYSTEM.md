@@ -28,13 +28,13 @@ Referencias [openat2(2)](https://man7.org/linux/man-pages/man2/openat2.2.html) y
 
 ## 2. Estrategia de escaneo
 1. Primer inicio de la raíz sin caché válida: solicitar/iniciar escaneo asíncrono sólo de esa raíz. No bloquear el event loop de SDL; ofrecer progreso y cancelación.
-2. Siguientes inicios: resolver identidad de raíz/volumen y cargar caché válida, mostrarla inmediatamente con fecha del escaneo completo y estado de frescura. Consultar espacio libre y verificar entradas inmediatas de la raíz en modo inteligente.
+2. Siguientes inicios: resolver identidad de raíz/volumen y cargar caché válida, mostrarla con fecha del escaneo completo y estado de frescura. Verificar entradas inmediatas de la raíz en modo inteligente. La consulta de espacio libre queda pendiente.
 3. Al visitar una carpeta: verificar entradas inmediatas según modo; comparar nombre, tipo, identidad y metadatos. Actualizar los agregados conocidos. No leer contenido de ROMs ni recorrer automáticamente todos los descendientes.
 4. Cambios profundos detectados de forma incompleta: marcar subárboles afectados como pendientes/parciales; un archivo que cambió de tamaño no necesariamente cambia mtime de su directorio padre. Ofrecer refresco recursivo explícito. No afirmar que un directorio está exacto si solo se verificó un nivel.
 5. Cambios realizados por RetroTree: actualizar índice sólo tras resultado del sistema de archivos; invalidar/revisar rama tras éxito parcial o fallo. Reconciliar agregados, foco y tamaño real de volumen.
 6. Opcional mientras abierto: notify / inotify (o API equivalente Windows) limitado a carpetas activas, eventos agrupados. Si pierde eventos o desborda cola, invalidar el alcance y ofrecer reescaneo. No mantener daemon residente ni asumir que registra cambios ocurrido con la app cerrada.
 
-Escaneo manual: no verificaciones automáticas de metadatos en profundidad; consultar identidad y capacidad al menos antes de usar caché y operar. Modo inteligente (predeterminado): lo descrito. Modo completo al inicio: opción futura/configurable, nunca predeterminado. Persistencia configurable; sin caché se requiere crear un índice inicial en cada sesión que lo necesite, advertir al usuario.
+Modo manual: cargar la caché sin verificar ramas automáticamente. Modo inteligente (predeterminado): lo descrito. Reconstrucción completa disponible mediante solicitud explícita. La configuración para desactivar la persistencia queda pendiente. Véase CACHE_FORMAT.md para formato y recuperación.
 
 ## 3. Medición del espacio
 - Guardar tamaño lógico de archivos, y asignado cuando pueda calcularse con semántica del FS (en Linux, st_blocks generalmente se expresa en unidades de 512 bytes; verificar en plataforma). Diferenciar archivos comprimidos/dispersos, enlaces duros y directorios.

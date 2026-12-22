@@ -7,7 +7,7 @@
 - Rust + SDL2. Escáner e índice propios, con estructuras compactas de nombres y referencias entre nodos inspiradas en ncdu.
 - StorageAdapter comparte el protocolo de lectura; los adaptadores Windows y Linux aíslan metadatos y límites de volumen mediante `cfg`.
 - `duit-format` queda como candidato opcional para importación/exportación futura. No se incorpora al arranque ni se usa `--ignore-rust-version` en producción. No se ejecutará ncdu como proceso externo.
-- Caché mutable incremental propia en fase 3. La compresión del índice queda aplazada hasta disponer de mediciones.
+- Caché propia v2 con base binaria y diario de cambios, lectura streaming, compatibilidad de lectura con v1 y compactación manual. Arquitectura aceptada en el cierre provisional de fase 3. Véase CACHE_FORMAT.md. La compresión queda aplazada hasta disponer de mediciones.
 - `streemap` será la primera opción a evaluar en fase 4. Lintree queda como alternativa de portado con sus avisos de licencia.
 - La investigación y sus límites se conservan en RESEARCH.md.
 | Componente | Elección |
@@ -17,13 +17,13 @@
 | Fuentes | SDL2_ttf o fontdue; evaluar primero empaquetado y calidad; no exigir ambos |
 | Sistema de archivos | std::fs en Windows; rustix 1.1.6 en Linux para descriptores y apertura restringida |
 | Concurrencia | std::thread, cancelación atómica, progreso compartido y canal de resultado |
-| Serialización | Propuesta para fases posteriores, serde + JSON para configuración y formato binario versionado para caché |
-| Notificaciones | notify, opcional y acotado a carpetas activas |
+| Serialización | Formato binario propio para caché. JSON para configuración sigue pendiente |
+| Notificaciones | Evaluación futura de notify, acotada a carpetas activas |
 | Linux nativo | libc o envoltorios seguros para statvfs, montaje y operaciones relativas a directorios |
 | Compresión | Aplazada. Evaluar solo tras medir en una fase posterior |
 | Errores y logs | Result, error tipado (thiserror opcional), log estructurado sin rutas sensibles en informes compartidos |
 
-SDL2 0.38.0 usa bundled y static-link. El diagnóstico utiliza una fuente bitmap propia. La serialización, fuentes finales, notificaciones y compresión siguen pendientes de evaluación. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
+SDL2 0.38.0 usa bundled y static-link. El diagnóstico utiliza una fuente bitmap propia. Las fuentes finales, notificaciones y compresión siguen pendientes de evaluación. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
 
 ## Responsabilidades
 ```text
@@ -61,7 +61,7 @@ retrotree/
       mod.rs
       scanner.rs
       index.rs
-      cache.rs
+      cache/            # identidad, códec binario y diario
       safety.rs
       operations.rs
     treemap/
@@ -86,12 +86,14 @@ retrotree/
 No es necesario crear todos los archivos vacíos de antemano. Separar platform-specific con cfg y exponer interfaces.
  
 ## Modelo de datos
-- VolumeId: identidad de volumen cuando exista, con fallback verificable; MountId/raíz real y alcance lógico forman parte de la clave de caché.
+- VolumeId: GUID Windows o UUID Linux verificable. La identidad del directorio raíz, la raíz real y el alcance lógico forman parte de la clave. Sin identidad suficiente se informa y se escanea en memoria sin persistencia.
 - NodeId: identificador interno estable durante una generación, no una ruta ni autorización. El índice actual guarda padre, hijos, nombre nativo, tipo, tamaño lógico, tamaño asignado opcional, mtime y completitud. El adaptador Linux utiliza identidad para deduplicar enlaces duros durante el escaneo.
 - No repetir rutas absolutas de cada entrada. No perder nombres Linux no UTF-8 ni aceptar texto sanitizado como ruta real.
 - ScanHandle ofrece progreso agrupado y un resultado completo, parcial, cancelado o error. SDL consulta sin esperar al worker. El índice se entrega al terminar.
 - OperationPlan: volumen esperado, raíces autorizadas, lista de targets reales, identidades observadas, estimación y advertencias; regenerar/reconfirmar si cambian.
 - CacheHeader: versión de esquema, ID de volumen, alcance, timestamp del último escaneo completo, indicador de completitud, checksum o validación estructural y límites.
+- La carga y la persistencia se ejecutan en workers. El modo inteligente verifica listados inmediatos al navegar y al iniciar en la raíz. El modo manual espera una acción. El modo completo permite solicitar una reconstrucción explícita. Los datos no verificados se muestran como potencialmente antiguos.
+- El diario agrupa cambios por directorio. Una actualización recursiva explícita registra la rama. Los agregados se actualizan hacia la raíz, con recálculo global si hay enlaces duros identificables.
 - Representaciones de mapa y lista derivadas de los mismos datos; geometría cacheada por generación, directorio, profundidad, filtro y viewport.
 
 ## Plataforma y build

@@ -1,0 +1,651 @@
+use super::{Index, NONE, Node, NodeId};
+use crate::storage::{Entry, EntryKind};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::io;
+use std::path::Path;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Changes {
+    pub added: u64,
+    pub removed: u64,
+    pub modified: u64,
+}
+
+impl Index {
+    /// Replay small journal deltas without cloning every sibling name.
+    pub(crate) fn apply_small_delta(
+        &mut self,
+        path: &Path,
+        removed: &[OsString],
+        entries: &[Entry],
+        at: u64,
+    ) -> io::Result<()> {
+        let parent = self
+            .find(path)
+            .ok_or_else(|| io::Error::other("unknown directory"))?;
+        if self.nodes[parent as usize].kind != EntryKind::Directory {
+            return Err(io::Error::other("not a directory"));
+        }
+        let mut names = HashSet::new();
+        let mut removals = Vec::new();
+        let mut updates = Vec::new();
+        let mut projected = self.active_len();
+        for name in removed {
+            let p = Path::new(name);
+            if p.components().count() != 1
+                || !matches!(p.components().next(), Some(std::path::Component::Normal(_)))
+                || !names.insert(name.clone())
+            {
+                return Err(io::Error::other("invalid removal"));
+            }
+            let id = self
+                .find(&path.join(name))
+                .ok_or_else(|| io::Error::other("unknown removal"))?;
+            removals.push(id);
+            projected -= self.subtree_count(id);
+        }
+        for e in entries {
+            let p = Path::new(&e.name);
+            if p.components().count() != 1
+                || !matches!(p.components().next(), Some(std::path::Component::Normal(_)))
+                || !names.insert(e.name.clone())
+                || matches!(e.kind, EntryKind::Unknown | EntryKind::Boundary)
+                || (e.kind == EntryKind::File && e.logical.is_none())
+            {
+                return Err(io::Error::other("invalid delta"));
+            }
+            let old = self.find(&path.join(&e.name));
+            if old.is_none_or(|id| self.nodes[id as usize].kind != e.kind) {
+                if let Some(id) = old {
+                    projected -= self.subtree_count(id);
+                }
+                projected += 1;
+            }
+            updates.push((old, e));
+        }
+        if projected > 2_000_000 || (!entries.is_empty() && path.components().count() >= 256) {
+            return Err(io::Error::other("index limit"));
+        }
+        for id in removals {
+            self.unlink_child(parent, id);
+        }
+        for (old, e) in updates {
+            let link_identity = if e.kind == EntryKind::File {
+                e.links.filter(|n| *n > 1).and(e.identity)
+            } else {
+                None
+            };
+            self.has_links |= link_identity.is_some();
+            if let Some(id) = old
+                && self.nodes[id as usize].kind == e.kind
+            {
+                let n = &mut self.nodes[id as usize];
+                if e.kind == EntryKind::Directory && n.modified_ns != e.modified_ns {
+                    n.own_complete = false;
+                }
+                n.modified_ns = e.modified_ns;
+                if e.kind == EntryKind::File {
+                    n.logical = e.logical.unwrap_or(0);
+                    n.allocated = e.allocated;
+                    n.link_identity = link_identity;
+                }
+            } else {
+                if let Some(id) = old {
+                    self.unlink_child(parent, id);
+                }
+                let node = Node {
+                    name: e.name.clone(),
+                    parent,
+                    first_child: NONE,
+                    next_sibling: NONE,
+                    kind: e.kind,
+                    logical: if e.kind == EntryKind::File {
+                        e.logical.unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    allocated: if e.kind == EntryKind::Directory {
+                        Some(0)
+                    } else {
+                        e.allocated
+                    },
+                    modified_ns: e.modified_ns,
+                    counted: true,
+                    complete: e.kind != EntryKind::Directory,
+                    own_complete: e.kind != EntryKind::Directory,
+                    verified_at: None,
+                    link_identity,
+                };
+                self.insert_node(parent, node);
+            }
+        }
+        self.nodes[parent as usize].own_complete = true;
+        self.nodes[parent as usize].verified_at = Some(at);
+        self.recompute_ancestors(parent);
+        Ok(())
+    }
+
+    fn unlink_child(&mut self, parent: NodeId, id: NodeId) {
+        let mut previous = NONE;
+        let mut child = self.nodes[parent as usize].first_child;
+        while child != id && child != NONE {
+            previous = child;
+            child = self.nodes[child as usize].next_sibling;
+        }
+        if child == NONE {
+            return;
+        }
+        let next = self.nodes[id as usize].next_sibling;
+        if previous == NONE {
+            self.nodes[parent as usize].first_child = next;
+        } else {
+            self.nodes[previous as usize].next_sibling = next;
+        }
+        self.remove_subtree(id);
+    }
+    /// Decoding inserts parents before children, so ordinary trees can be
+    /// aggregated in reverse order without a traversal buffer.
+    pub(crate) fn finish_decoding(&mut self) {
+        if self.has_links {
+            let mut seen = HashSet::new();
+            for node in &mut self.nodes {
+                node.counted = node.link_identity.is_none_or(|id| seen.insert(id));
+            }
+        }
+        self.aggregate();
+    }
+    pub fn invalidate(&mut self, path: &Path) {
+        if let Some(id) = self.find(path) {
+            self.nodes[id as usize].own_complete = false;
+            self.recompute_ancestors(id);
+        }
+    }
+    /// Materialize only the immediate children for journal replay.
+    pub(crate) fn listing(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        let id = self
+            .find(path)
+            .ok_or_else(|| io::Error::other("unknown directory"))?;
+        if self.nodes[id as usize].kind != EntryKind::Directory {
+            return Err(io::Error::other("not a directory"));
+        }
+        let mut entries = Vec::new();
+        let mut child = self.nodes[id as usize].first_child;
+        while child != NONE {
+            let n = &self.nodes[child as usize];
+            entries.push(Entry {
+                name: n.name.clone(),
+                kind: n.kind,
+                logical: (n.kind == EntryKind::File).then_some(n.logical),
+                allocated: if n.kind == EntryKind::File {
+                    n.allocated
+                } else {
+                    None
+                },
+                identity: n.link_identity,
+                links: n.link_identity.map(|_| 2),
+                modified_ns: n.modified_ns,
+            });
+            child = n.next_sibling;
+        }
+        Ok(entries)
+    }
+    pub fn find(&self, path: &Path) -> Option<NodeId> {
+        if !path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let mut id = 0;
+        for part in path.components() {
+            let mut child = self.nodes[id as usize].first_child;
+            while child != NONE && self.nodes[child as usize].name != part.as_os_str() {
+                child = self.nodes[child as usize].next_sibling;
+            }
+            if child == NONE {
+                return None;
+            }
+            id = child;
+        }
+        Some(id)
+    }
+
+    pub fn active_len(&self) -> usize {
+        self.nodes.len() - self.free.len()
+    }
+
+    fn insert_node(&mut self, parent: NodeId, mut node: Node) -> NodeId {
+        self.has_links |= node.link_identity.is_some();
+        node.parent = parent;
+        node.first_child = NONE;
+        node.next_sibling = self.nodes[parent as usize].first_child;
+        let id = if let Some(id) = self.free.pop() {
+            self.nodes[id as usize] = node;
+            id
+        } else {
+            let id = self.nodes.len() as NodeId;
+            self.nodes.push(node);
+            id
+        };
+        self.nodes[parent as usize].first_child = id;
+        id
+    }
+
+    fn remove_subtree(&mut self, id: NodeId) -> u64 {
+        let mut pending = vec![id];
+        let mut count = 0;
+        while let Some(id) = pending.pop() {
+            let mut child = self.nodes[id as usize].first_child;
+            while child != NONE {
+                pending.push(child);
+                child = self.nodes[child as usize].next_sibling;
+            }
+            let node = &mut self.nodes[id as usize];
+            node.name = OsString::new();
+            node.parent = NONE;
+            node.first_child = NONE;
+            node.next_sibling = NONE;
+            self.free.push(id);
+            count += 1;
+        }
+        count
+    }
+
+    /// Apply a fully collected immediate listing. No mutation occurs before validation.
+    pub fn refresh_listing(
+        &mut self,
+        path: &Path,
+        entries: &[Entry],
+        at: u64,
+        limit: usize,
+    ) -> io::Result<Changes> {
+        let id = self
+            .find(path)
+            .ok_or_else(|| io::Error::other("unknown directory"))?;
+        if self.nodes[id as usize].kind != EntryKind::Directory {
+            return Err(io::Error::other("not a directory"));
+        }
+        if !entries.is_empty() && path.components().count() >= 256 {
+            return Err(io::Error::other("depth limit"));
+        }
+        let mut names = HashSet::new();
+        for e in entries {
+            let p = Path::new(&e.name);
+            if p.components().count() != 1
+                || !matches!(p.components().next(), Some(std::path::Component::Normal(_)))
+                || !names.insert(e.name.clone())
+                || matches!(e.kind, EntryKind::Unknown | EntryKind::Boundary)
+                || (e.kind == EntryKind::File && e.logical.is_none())
+            {
+                return Err(io::Error::other("invalid or incomplete listing"));
+            }
+        }
+        let mut existing = HashMap::new();
+        let mut child = self.nodes[id as usize].first_child;
+        while child != NONE {
+            existing.insert(self.nodes[child as usize].name.clone(), child);
+            child = self.nodes[child as usize].next_sibling;
+        }
+        let mut projected = self.active_len();
+        let kinds: HashMap<_, _> = entries.iter().map(|e| (&e.name, e.kind)).collect();
+        for (name, &old) in &existing {
+            if kinds.get(name).copied() != Some(self.nodes[old as usize].kind) {
+                projected = projected.saturating_sub(self.subtree_count(old));
+            }
+        }
+        for e in entries {
+            if existing
+                .get(&e.name)
+                .is_none_or(|&old| self.nodes[old as usize].kind != e.kind)
+            {
+                projected += 1;
+            }
+        }
+        if projected > limit {
+            return Err(io::Error::other("index limit"));
+        }
+        self.has_links |= entries.iter().any(|e| {
+            e.kind == EntryKind::File && e.links.is_some_and(|n| n > 1) && e.identity.is_some()
+        });
+        let mut changes = Changes::default();
+        // Rebuild only the sibling links for this directory.
+        self.nodes[id as usize].first_child = NONE;
+        for e in entries {
+            let old = existing.remove(&e.name);
+            if let Some(old) = old
+                && self.nodes[old as usize].kind == e.kind
+            {
+                let head = self.nodes[id as usize].first_child;
+                let n = &mut self.nodes[old as usize];
+                let changed = n.modified_ns != e.modified_ns
+                    || (e.kind == EntryKind::File
+                        && (Some(n.logical) != e.logical
+                            || n.allocated != e.allocated
+                            || n.link_identity != e.links.filter(|v| *v > 1).and(e.identity)));
+                if changed {
+                    changes.modified += 1;
+                }
+                if changed && e.kind == EntryKind::Directory {
+                    n.own_complete = false;
+                }
+                if e.kind == EntryKind::File {
+                    n.logical = e.logical.unwrap_or(0);
+                    n.allocated = e.allocated;
+                    n.link_identity = if e.links.is_some_and(|v| v > 1) {
+                        e.identity
+                    } else {
+                        None
+                    };
+                }
+                n.modified_ns = e.modified_ns;
+                n.next_sibling = head;
+                self.nodes[id as usize].first_child = old;
+            } else {
+                if let Some(old) = old {
+                    changes.removed += self.remove_subtree(old);
+                }
+                let node = Node {
+                    name: e.name.clone(),
+                    parent: id,
+                    first_child: NONE,
+                    next_sibling: NONE,
+                    kind: e.kind,
+                    logical: if e.kind == EntryKind::File {
+                        e.logical.unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    allocated: if e.kind == EntryKind::Directory {
+                        Some(0)
+                    } else {
+                        e.allocated
+                    },
+                    modified_ns: e.modified_ns,
+                    counted: true,
+                    complete: e.kind != EntryKind::Directory,
+                    own_complete: e.kind != EntryKind::Directory,
+                    verified_at: None,
+                    link_identity: if e.links.is_some_and(|v| v > 1) {
+                        e.identity
+                    } else {
+                        None
+                    },
+                };
+                self.insert_node(id, node);
+                changes.added += 1;
+            }
+        }
+        for old in existing.into_values() {
+            changes.removed += self.remove_subtree(old);
+        }
+        self.nodes[id as usize].own_complete = true;
+        self.nodes[id as usize].verified_at = Some(at);
+        self.recompute_ancestors(id);
+        Ok(changes)
+    }
+
+    pub fn replace_branch(
+        &mut self,
+        path: &Path,
+        branch: &Index,
+        at: u64,
+        limit: usize,
+    ) -> io::Result<Changes> {
+        let id = self
+            .find(path)
+            .ok_or_else(|| io::Error::other("unknown directory"))?;
+        if self.nodes[id as usize].kind != EntryKind::Directory {
+            return Err(io::Error::other("not a directory"));
+        }
+        let mut depths = vec![(0, path.components().count())];
+        while let Some((node, depth)) = depths.pop() {
+            if depth > 256 {
+                return Err(io::Error::other("depth limit"));
+            }
+            let mut child = branch.nodes[node as usize].first_child;
+            while child != NONE {
+                depths.push((child, depth + 1));
+                child = branch.nodes[child as usize].next_sibling;
+            }
+        }
+        let old_count = self.subtree_count(id) - 1;
+        if self.active_len() - old_count + branch.active_len() - 1 > limit {
+            return Err(io::Error::other("index limit"));
+        }
+        let changes = self.compare_branch(id, branch);
+        let mut child = self.nodes[id as usize].first_child;
+        self.nodes[id as usize].first_child = NONE;
+        while child != NONE {
+            let next = self.nodes[child as usize].next_sibling;
+            self.remove_subtree(child);
+            child = next;
+        }
+        self.nodes[id as usize].own_complete = branch.nodes[0].own_complete;
+        self.nodes[id as usize].verified_at = Some(at);
+        let mut pending = vec![(0, id)];
+        while let Some((old, new)) = pending.pop() {
+            let mut c = branch.nodes[old as usize].first_child;
+            while c != NONE {
+                let n = &branch.nodes[c as usize];
+                let mut copy = n.clone();
+                copy.verified_at = (copy.kind == EntryKind::Directory).then_some(at);
+                let added = self.insert_node(new, copy);
+                pending.push((c, added));
+                c = n.next_sibling;
+            }
+        }
+        self.recompute_ancestors(id);
+        Ok(changes)
+    }
+
+    fn compare_branch(&self, root: NodeId, branch: &Index) -> Changes {
+        let mut changes = Changes::default();
+        let mut pending = vec![(root, 0)];
+        while let Some((old, new)) = pending.pop() {
+            let mut children = HashMap::new();
+            let mut c = self.nodes[old as usize].first_child;
+            while c != NONE {
+                children.insert(&self.nodes[c as usize].name, c);
+                c = self.nodes[c as usize].next_sibling;
+            }
+            let mut c = branch.nodes[new as usize].first_child;
+            while c != NONE {
+                let n = &branch.nodes[c as usize];
+                if let Some(id) = children.remove(&n.name) {
+                    let previous = &self.nodes[id as usize];
+                    if previous.kind == n.kind {
+                        if previous.modified_ns != n.modified_ns
+                            || (n.kind == EntryKind::File
+                                && (previous.logical != n.logical
+                                    || previous.allocated != n.allocated
+                                    || previous.link_identity != n.link_identity))
+                        {
+                            changes.modified += 1;
+                        }
+                        if n.kind == EntryKind::Directory {
+                            pending.push((id, c));
+                        }
+                    } else {
+                        changes.removed += self.subtree_count(id) as u64;
+                        changes.added += branch.subtree_count(c) as u64;
+                    }
+                } else {
+                    changes.added += branch.subtree_count(c) as u64;
+                }
+                c = n.next_sibling;
+            }
+            for id in children.into_values() {
+                changes.removed += self.subtree_count(id) as u64;
+            }
+        }
+        changes
+    }
+
+    fn subtree_count(&self, id: NodeId) -> usize {
+        let mut count = 0;
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            count += 1;
+            let mut c = self.nodes[id as usize].first_child;
+            while c != NONE {
+                pending.push(c);
+                c = self.nodes[c as usize].next_sibling;
+            }
+        }
+        count
+    }
+
+    pub(crate) fn recompute(&mut self) {
+        let mut order = vec![0];
+        let mut seen = HashSet::new();
+        let mut pos = 0;
+        while pos < order.len() {
+            let id = order[pos];
+            let n = &mut self.nodes[id as usize];
+            n.complete = n.own_complete;
+            if n.kind == EntryKind::Directory {
+                n.logical = 0;
+                n.allocated = Some(0);
+            }
+            n.counted = n.link_identity.is_none_or(|identity| seen.insert(identity));
+            let mut c = n.first_child;
+            while c != NONE {
+                order.push(c);
+                c = self.nodes[c as usize].next_sibling;
+            }
+            pos += 1;
+        }
+        for &id in order.iter().skip(1).rev() {
+            let n = &self.nodes[id as usize];
+            let (parent, logical, allocated, complete, counted) =
+                (n.parent, n.logical, n.allocated, n.complete, n.counted);
+            let p = &mut self.nodes[parent as usize];
+            if counted {
+                if let Some(sum) = p.logical.checked_add(logical) {
+                    p.logical = sum;
+                } else {
+                    p.logical = u64::MAX;
+                    p.complete = false;
+                }
+                p.allocated = p
+                    .allocated
+                    .and_then(|a| allocated.and_then(|b| a.checked_add(b)));
+            }
+            p.complete &= complete;
+        }
+    }
+
+    fn recompute_ancestors(&mut self, mut id: NodeId) {
+        // Hardlinks can move accounting between unrelated branches.
+        if self.has_links {
+            self.recompute();
+            return;
+        }
+        while id != NONE {
+            let n = &self.nodes[id as usize];
+            let (mut logical, mut allocated, mut complete) = (0u64, Some(0u64), n.own_complete);
+            let mut child = n.first_child;
+            while child != NONE {
+                let c = &self.nodes[child as usize];
+                if c.counted {
+                    if let Some(sum) = logical.checked_add(c.logical) {
+                        logical = sum;
+                    } else {
+                        logical = u64::MAX;
+                        complete = false;
+                    }
+                    allocated = allocated.and_then(|a| c.allocated.and_then(|b| a.checked_add(b)));
+                }
+                complete &= c.complete;
+                child = c.next_sibling;
+            }
+            let n = &mut self.nodes[id as usize];
+            n.logical = logical;
+            n.allocated = allocated;
+            n.complete = complete;
+            id = n.parent;
+        }
+    }
+
+    pub(crate) fn mark_verified(&mut self, at: u64) {
+        for n in &mut self.nodes {
+            if n.kind == EntryKind::Directory && n.own_complete {
+                n.verified_at = Some(at);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::FileIdentity;
+
+    fn file(name: &str, size: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            kind: EntryKind::File,
+            logical: Some(size),
+            allocated: Some(size),
+            identity: Some(FileIdentity { volume: 1, file: 7 }),
+            links: Some(2),
+            modified_ns: Some(1),
+        }
+    }
+
+    #[test]
+    fn rejects_duplicates_and_limits_before_mutating() {
+        let mut index = Index::new("root".into());
+        let path = Path::new("");
+        assert!(
+            index
+                .refresh_listing(path, &[file("a", 5), file("a", 5)], 1, 10)
+                .is_err()
+        );
+        assert!(index.refresh_listing(path, &[file("a", 5)], 1, 1).is_err());
+        assert!(
+            index
+                .refresh_listing(Path::new("../escape"), &[], 1, 10)
+                .is_err()
+        );
+        assert_eq!(index.active_len(), 1);
+    }
+
+    #[test]
+    fn hardlinks_remain_deduplicated_after_removal() {
+        let mut index = Index::new("root".into());
+        index
+            .refresh_listing(Path::new(""), &[file("a", 5), file("b", 5)], 1, 10)
+            .unwrap();
+        assert_eq!(index.nodes[0].logical, 5);
+        index
+            .refresh_listing(Path::new(""), &[file("b", 5)], 2, 10)
+            .unwrap();
+        assert_eq!(index.nodes[0].logical, 5);
+    }
+
+    #[test]
+    fn small_delta_matches_full_listing() {
+        let mut index = Index::new("root".into());
+        let root = Path::new("");
+        index
+            .refresh_listing(root, &[file("a", 5), file("b", 5)], 1, 10)
+            .unwrap();
+        let mut replacement = file("c", 9);
+        replacement.links = None;
+        replacement.identity = None;
+        index
+            .apply_small_delta(root, &["a".into()], &[replacement], 2)
+            .unwrap();
+        assert_eq!(index.nodes[0].logical, 14);
+        assert!(index.find(Path::new("a")).is_none());
+        assert!(index.find(Path::new("c")).is_some());
+        assert!(
+            index
+                .apply_small_delta(root, &["..".into()], &[], 3)
+                .is_err()
+        );
+        assert_eq!(index.nodes[0].logical, 14);
+    }
+}

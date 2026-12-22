@@ -26,7 +26,7 @@ pub struct FileIdentity {
     pub file: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub name: OsString,
     pub kind: EntryKind,
@@ -34,7 +34,7 @@ pub struct Entry {
     pub allocated: Option<u64>,
     pub identity: Option<FileIdentity>,
     pub links: Option<u64>,
-    pub modified_seconds: Option<u64>,
+    pub modified_ns: Option<u64>,
 }
 
 impl Entry {
@@ -46,7 +46,7 @@ impl Entry {
             allocated: None,
             identity: None,
             links: None,
-            modified_seconds: None,
+            modified_ns: None,
         }
     }
 }
@@ -58,6 +58,11 @@ pub trait DirectoryReader {
 /// Implementations must not intentionally follow links or cross volume boundaries.
 pub trait StorageAdapter: Send {
     fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>>;
+
+    /// A change hint for the opened directory, never proof of subtree freshness.
+    fn directory_stamp(&self, _relative: &Path) -> io::Result<Option<u128>> {
+        Ok(None)
+    }
 
     /// True only when file identities and link counts are available.
     fn can_identify_hardlinks(&self) -> bool {

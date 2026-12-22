@@ -45,18 +45,8 @@ impl LinuxStorage {
             mounts: Arc::new(mounts),
         })
     }
-}
 
-impl StorageAdapter for LinuxStorage {
-    fn supports_allocated_sizes(&self) -> bool {
-        true
-    }
-
-    fn can_identify_hardlinks(&self) -> bool {
-        true
-    }
-
-    fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>> {
+    fn directory_fd(&self, relative: &Path) -> io::Result<(OwnedFd, PathBuf)> {
         validate_relative(relative)?;
         let mut fd = openat(&self.root, ".", DIRECTORY, Mode::empty())?;
         let mut path = self.path.clone();
@@ -68,9 +58,6 @@ impl StorageAdapter for LinuxStorage {
                     "mount boundary",
                 ));
             }
-            // NO_XDEV also rejects bind mounts on the same device, including
-            // mounts added after the mountinfo snapshot. Fail closed if the
-            // kernel does not support openat2.
             fd = openat2(
                 &fd,
                 part.as_os_str(),
@@ -85,12 +72,36 @@ impl StorageAdapter for LinuxStorage {
                 ));
             }
         }
+        Ok((fd, path))
+    }
+}
+
+impl StorageAdapter for LinuxStorage {
+    fn supports_allocated_sizes(&self) -> bool {
+        true
+    }
+
+    fn can_identify_hardlinks(&self) -> bool {
+        true
+    }
+
+    fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>> {
+        let (fd, path) = self.directory_fd(relative)?;
         Ok(Box::new(LinuxDirectory {
             dir: Dir::new(fd)?,
             path,
             device: self.device,
             mounts: self.mounts.clone(),
         }))
+    }
+
+    fn directory_stamp(&self, relative: &Path) -> io::Result<Option<u128>> {
+        use std::os::unix::fs::MetadataExt;
+        let (fd, _) = self.directory_fd(relative)?;
+        let metadata = std::fs::File::from(fd).metadata()?;
+        Ok(Some(
+            (u128::from(metadata.mtime() as u64) << 64) | u128::from(metadata.mtime_nsec() as u64),
+        ))
     }
 }
 
@@ -150,7 +161,10 @@ impl DirectoryReader for LinuxDirectory {
                     file: stat.st_ino,
                 }),
                 links: u64::try_from(stat.st_nlink).ok(),
-                modified_seconds: u64::try_from(stat.st_mtime).ok(),
+                modified_ns: u64::try_from(stat.st_mtime)
+                    .ok()
+                    .and_then(|s| s.checked_mul(1_000_000_000))
+                    .and_then(|s| s.checked_add(stat.st_mtime_nsec as u64)),
             }));
         }
     }

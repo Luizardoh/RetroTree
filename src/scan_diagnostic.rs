@@ -10,10 +10,12 @@ use sdl2::video::Window;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub fn parse_args() -> Result<(Option<PathBuf>, bool), String> {
+pub fn parse_args() -> Result<(Option<PathBuf>, Option<PathBuf>, bool, bool), String> {
     let mut args = std::env::args_os().skip(1);
     let mut root = None;
+    let mut cache_dir = None;
     let mut smoke = false;
+    let mut cache_smoke = false;
     while let Some(arg) = args.next() {
         if arg == "--scan-root" && root.is_none() {
             let path = PathBuf::from(
@@ -24,16 +26,33 @@ pub fn parse_args() -> Result<(Option<PathBuf>, bool), String> {
                 return Err("--scan-root requiere una ruta absoluta".into());
             }
             root = Some(path);
+        } else if arg == "--cache-dir" && cache_dir.is_none() {
+            let path = PathBuf::from(
+                args.next()
+                    .ok_or("--cache-dir requiere una ruta absoluta")?,
+            );
+            if !path.is_absolute() {
+                return Err("--cache-dir requiere una ruta absoluta".into());
+            }
+            cache_dir = Some(path);
+        } else if arg == "--cache-smoke-test" && !cache_smoke {
+            cache_smoke = true;
         } else if arg == "--smoke-test" && !smoke {
             smoke = true;
         } else {
-            return Err("Uso: retrotree [--scan-root RUTA_ABSOLUTA] [--smoke-test]".into());
+            return Err("Uso: retrotree [--scan-root RUTA_ABSOLUTA] [--cache-dir RUTA_ABSOLUTA] [--smoke-test]".into());
         }
     }
     if smoke && root.is_none() {
         return Err("--smoke-test requiere --scan-root".into());
     }
-    Ok((root, smoke))
+    if cache_dir.is_some() && (root.is_none() || smoke) {
+        return Err("--cache-dir requiere --scan-root sin --smoke-test".into());
+    }
+    if cache_smoke && (root.is_none() || cache_dir.is_none() || smoke) {
+        return Err("--cache-smoke-test requiere raíz y caché de prueba explícitas".into());
+    }
+    Ok((root, cache_dir, smoke, cache_smoke))
 }
 
 pub struct ScanView {
@@ -235,7 +254,7 @@ fn bytes(value: Option<u64>) -> String {
     }
 }
 
-fn display_text(text: &str, max: usize) -> String {
+pub(super) fn display_text(text: &str, max: usize) -> String {
     // The diagnostic bitmap font is ASCII. Preserve actual paths in the backend.
     let mut chars: Vec<char> = text
         .chars()
@@ -287,7 +306,11 @@ impl Smoke {
         Ok(())
     }
 
-    fn push_key(events: &sdl2::EventSubsystem, window_id: u32, key: Keycode) -> Result<(), String> {
+    pub(super) fn push_key(
+        events: &sdl2::EventSubsystem,
+        window_id: u32,
+        key: Keycode,
+    ) -> Result<(), String> {
         events.push_event(Event::KeyDown {
             timestamp: 0,
             window_id,

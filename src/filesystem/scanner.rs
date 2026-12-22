@@ -146,7 +146,7 @@ where
     })
 }
 
-fn scan(
+pub(crate) fn scan(
     adapter: &dyn StorageAdapter,
     name: OsString,
     limits: ScanLimits,
@@ -171,6 +171,7 @@ fn scan(
         }
         let path = index.relative_path(id);
         progress.current_directory.clone_from(&path);
+        let before = adapter.directory_stamp(&path);
         let mut reader = match adapter.open_directory(&path) {
             Ok(reader) => reader,
             Err(error) => {
@@ -297,6 +298,21 @@ fn scan(
                 *shared.lock().unwrap_or_else(|e| e.into_inner()) = progress.clone();
                 last_report = Instant::now();
             }
+        }
+        drop(reader);
+        if let Ok(Some(stamp)) = before
+            && adapter.directory_stamp(&path).ok().flatten() != Some(stamp)
+        {
+            issue(
+                &mut index,
+                id,
+                &path,
+                "directory changed during scan".into(),
+                &mut issues,
+                limits,
+                &mut progress,
+            );
+            status = ScanStatus::Partial;
         }
     }
     if status == ScanStatus::Cancelled || !pending.is_empty() {

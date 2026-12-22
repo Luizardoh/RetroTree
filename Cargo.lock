@@ -79,6 +79,7 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "sdl2",
+ "windows-sys",
 ]
 
 [[package]]

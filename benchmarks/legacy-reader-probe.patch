@@ -1,0 +1,82 @@
+diff --git a/src/filesystem/cache/codec.rs b/src/filesystem/cache/codec.rs
+index c994871..f9d3e34 100644
+--- a/src/filesystem/cache/codec.rs
++++ b/src/filesystem/cache/codec.rs
+@@ -274,7 +274,8 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) ->
+     if count as u64 > d.remaining / 15 {
+         return Err(invalid());
+     }
+-    let mut depths: Vec<u16> = Vec::new();
++    let mut depths: Vec<usize> = Vec::with_capacity(count);
++    let mut names = std::collections::HashSet::new();
+     for i in 0..count {
+         if i.is_multiple_of(1024) && cancel.load(std::sync::atomic::Ordering::Acquire) {
+             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+@@ -313,6 +314,7 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) ->
+             let p = Path::new(&entry.name);
+             if p.components().count() != 1
+                 || !matches!(p.components().next(), Some(std::path::Component::Normal(_)))
++                || !names.insert((parent, entry.name.clone()))
+             {
+                 return Err(invalid());
+             }
+@@ -327,28 +329,7 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) ->
+             index.nodes[id as usize].verified_at = verified;
+         }
+     }
+-    // Sort IDs, borrowing the stored names, to check uniqueness without copying them.
+-    drop(depths);
+-    let mut ids = Vec::new();
+-    ids.try_reserve_exact(count - 1).map_err(io::Error::other)?;
+-    ids.extend(1..count as u32);
+-    ids.sort_unstable_by(|&a, &b| {
+-        let a = &index.nodes()[a as usize];
+-        let b = &index.nodes()[b as usize];
+-        a.parent.cmp(&b.parent).then_with(|| a.name.cmp(&b.name))
+-    });
+-    if cancel.load(Ordering::Acquire) {
+-        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+-    }
+-    if ids.windows(2).any(|w| {
+-        let a = &index.nodes()[w[0] as usize];
+-        let b = &index.nodes()[w[1] as usize];
+-        a.parent == b.parent && a.name == b.name
+-    }) {
+-        return Err(invalid());
+-    }
+-    drop(ids);
+-    index.finish_decoding();
++    index.recompute();
+     Ok(index)
+ }
+
+@@ -389,9 +370,17 @@ pub fn read_frame<T>(
+     if len + 20 > available {
+         return Ok(None);
+     }
++    let mut payload = vec![0; len as usize];
++    input.read_exact(&mut payload)?;
++    let mut trailer = [0; 12];
++    input.read_exact(&mut trailer)?;
++    if trailer[8..] != *b"CMIT" || trailer[..8] != checksum(&payload).to_le_bytes() {
++        return Err(invalid());
++    }
+     let (result, hash) = {
++        let mut source = payload.as_slice();
+         let mut d = Decoder {
+-            input,
++            input: &mut source,
+             remaining: len,
+             hash: 0xcbf29ce484222325,
+             cancel,
+@@ -402,9 +391,7 @@ pub fn read_frame<T>(
+         }
+         (result, d.hash)
+     };
+-    let mut trailer = [0; 12];
+-    input.read_exact(&mut trailer)?;
+-    if trailer[8..] != *b"CMIT" || trailer[..8] != hash.to_le_bytes() {
++    if trailer[..8] != hash.to_le_bytes() {
+         return Err(invalid());
+     }
+     Ok(Some((result, len + 20)))

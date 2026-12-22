@@ -166,7 +166,7 @@ impl StorageAdapter for Mock {
             allocated: Some(512),
             identity: Some(FileIdentity { volume: 1, file: 2 }),
             links: Some(2),
-            modified_seconds: None,
+            modified_ns: None,
         };
         Ok(Box::new(Reader {
             entries: vec![

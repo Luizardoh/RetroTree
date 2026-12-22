@@ -1,0 +1,792 @@
+//! Persistent cache. All methods perform blocking I/O and belong on a worker.
+mod codec;
+mod identity;
+pub use crate::filesystem::index::Changes;
+pub use identity::Scope;
+
+use crate::filesystem::index::{DirectorySummary, Index};
+use crate::filesystem::scanner::{self, ScanLimits, ScanProgress, ScanStatus};
+use crate::storage::{self, DirectoryReader, Entry, StorageAdapter};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_DISK: u64 = 1024 * 1024 * 1024;
+const MAX_RECORDS: usize = 10_000;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "caché corrupta o incompatible; reconstruir con R",
+    )
+}
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "operación cancelada")
+}
+
+fn prospective_directory(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(io::Error::other(
+            "la ruta de caché debe ser absoluta y sin ..",
+        ));
+    }
+    let mut existing = path;
+    while !existing.try_exists()? {
+        existing = existing
+            .parent()
+            .ok_or_else(|| io::Error::other("ruta de caché inválida"))?;
+    }
+    let suffix = path.strip_prefix(existing).map_err(|_| invalid())?;
+    Ok(existing.canonicalize()?.join(suffix))
+}
+
+fn normalized(mut e: Entry) -> Entry {
+    if e.kind != storage::EntryKind::File || !e.links.is_some_and(|n| n > 1) {
+        e.identity = None;
+        e.links = None;
+    } else {
+        e.links = Some(2);
+    }
+    e
+}
+
+fn put_delta(data: &mut Vec<u8>, index: &Index, path: &Path, entries: &[Entry]) -> io::Result<()> {
+    let mut old: HashMap<_, _> = index
+        .listing(path)?
+        .into_iter()
+        .map(|e| (e.name.clone(), e))
+        .collect();
+    let mut upserts = Vec::new();
+    for entry in entries {
+        let entry = normalized(entry.clone());
+        if old.remove(&entry.name).as_ref() != Some(&entry) {
+            upserts.push(entry);
+        }
+    }
+    codec::put_u32(data, old.len() as u32);
+    for name in old.into_keys() {
+        codec::put_path(data, Path::new(&name))?;
+    }
+    codec::put_u32(data, upserts.len() as u32);
+    for entry in &upserts {
+        codec::put_entry(data, entry)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Smart,
+    Manual,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Scan,
+    Cache,
+}
+
+pub struct Session {
+    pub scope: Scope,
+    pub index: Index,
+    pub origin: Origin,
+    pub last_full: Option<u64>,
+    pub last_verified: Option<u64>,
+    pub load_ms: u128,
+    pub scan_ms: u128,
+    pub save_ms: u128,
+    pub update_ms: u128,
+    pub disk_bytes: u64,
+    pub written_bytes: u64,
+    pub consulted: u64,
+    pub changes: Changes,
+    pub issues: Vec<(PathBuf, String)>,
+    pub recovered_tail: bool,
+    path: PathBuf,
+    _lock: Option<File>,
+    end: u64,
+    records: usize,
+    poisoned: bool,
+}
+
+impl Session {
+    /// Replace the base and journal using the existing index. No filesystem scan.
+    /// A failed or cancelled save leaves the previous cache in place.
+    pub fn compact(&mut self, cancel: &AtomicBool) -> io::Result<()> {
+        if self.poisoned || !self.is_persistent() {
+            return Err(io::Error::other("sesión sin caché válida"));
+        }
+        let start = Instant::now();
+        let data = header(
+            &self.scope,
+            &self.index,
+            self.last_full,
+            self.last_verified,
+            &self.issues,
+            cancel,
+        )?;
+        let bytes = save_base(&self.path, &data, cancel)?;
+        self.end = bytes;
+        self.disk_bytes = bytes;
+        self.written_bytes = bytes;
+        self.records = 0;
+        self.recovered_tail = false;
+        self.update_ms = start.elapsed().as_millis();
+        self.consulted = 0;
+        self.changes = Changes::default();
+        Ok(())
+    }
+    pub fn is_persistent(&self) -> bool {
+        self._lock.is_some()
+    }
+    pub fn directories(&self, path: &Path) -> Vec<DirectorySummary> {
+        self.index.directories(path)
+    }
+}
+
+fn header(
+    scope: &Scope,
+    index: &Index,
+    full: Option<u64>,
+    verified: Option<u64>,
+    issues: &[(PathBuf, String)],
+    cancel: &AtomicBool,
+) -> io::Result<Vec<u8>> {
+    let mut data = vec![0, if cfg!(windows) { 1 } else { 2 }];
+    codec::put_scope(&mut data, scope)?;
+    codec::put_u64(&mut data, full.unwrap_or(0));
+    codec::put_u64(&mut data, verified.unwrap_or(0));
+    codec::put_u32(&mut data, issues.len().min(32) as u32);
+    for (path, message) in issues.iter().take(32) {
+        codec::put_path(&mut data, path)?;
+        codec::put_message(&mut data, message)?;
+    }
+    codec::put_tree(&mut data, index, 0, cancel)?;
+    Ok(data)
+}
+
+fn save_base(path: &Path, data: &[u8], cancel: &AtomicBool) -> io::Result<u64> {
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), now()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| {
+        file.write_all(codec::MAGIC)?;
+        file.write_all(&codec::VERSION.to_le_bytes())?;
+        let bytes = codec::write_frame(&mut file, data)? + 12;
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        file.sync_all()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        drop(file);
+        fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(bytes)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Open a cache or build it on first use. Corruption requires an explicit rebuild.
+pub fn open(
+    root: &Path,
+    cache_dir: &Path,
+    rebuild: bool,
+    cancel: &AtomicBool,
+    progress: &Mutex<ScanProgress>,
+) -> io::Result<Session> {
+    let start = Instant::now();
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    let scope = match identity::identify(root) {
+        Ok(scope) => scope,
+        Err(error) => return scan_without_cache(root, error, cancel, progress),
+    };
+    if prospective_directory(cache_dir)?.starts_with(&scope.real_root) {
+        return Err(io::Error::other(
+            "la caché debe estar fuera de la raíz escaneada",
+        ));
+    }
+    fs::create_dir_all(cache_dir)?;
+    let dir = cache_dir.canonicalize()?;
+    if dir.starts_with(&scope.real_root) {
+        return Err(io::Error::other(
+            "la caché debe estar fuera de la raíz escaneada",
+        ));
+    }
+    let mut key = Vec::new();
+    codec::put_scope(&mut key, &scope)?;
+    let path = dir.join(format!("rt-{:016x}.rtc", codec::checksum(&key)));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.try_lock()
+        .map_err(|e| io::Error::other(format!("caché en uso: {e}")))?;
+    if rebuild || !path.try_exists()? {
+        let adapter = storage::open_root(root)?;
+        let scan_start = Instant::now();
+        let result = scanner::scan(
+            adapter.as_ref(),
+            root.file_name().unwrap_or_default().to_owned(),
+            ScanLimits::default(),
+            cancel,
+            progress,
+        )?;
+        let scan_ms = scan_start.elapsed().as_millis();
+        if result.status == ScanStatus::Cancelled || cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        if result.status != ScanStatus::Complete && path.try_exists()? {
+            return Err(io::Error::other(
+                "escaneo parcial; se conserva la caché anterior",
+            ));
+        }
+        if identity::identify(root)? != scope {
+            return Err(io::Error::other("la raíz cambió durante el escaneo"));
+        }
+        let at = now();
+        let mut index = result.index;
+        if result.status == ScanStatus::Complete {
+            index.mark_verified(at);
+        }
+        let issues: Vec<_> = result
+            .issues
+            .into_iter()
+            .map(|i| (i.relative_path, i.message))
+            .collect();
+        let full = (result.status == ScanStatus::Complete).then_some(at);
+        let save_start = Instant::now();
+        let data = header(&scope, &index, full, full, &issues, cancel)?;
+        let bytes = save_base(&path, &data, cancel)?;
+        let save_ms = save_start.elapsed().as_millis();
+        return Ok(Session {
+            scope,
+            index,
+            origin: Origin::Scan,
+            last_full: full,
+            last_verified: full,
+            load_ms: start.elapsed().as_millis(),
+            scan_ms,
+            save_ms,
+            update_ms: 0,
+            disk_bytes: bytes,
+            written_bytes: bytes,
+            consulted: result.progress.entries,
+            changes: Changes::default(),
+            issues,
+            recovered_tail: false,
+            path,
+            _lock: Some(lock),
+            end: bytes,
+            records: 0,
+            poisoned: false,
+        });
+    }
+    let file = File::open(&path)?;
+    let disk_bytes = file.metadata()?.len();
+    if disk_bytes > MAX_DISK {
+        return Err(invalid());
+    }
+    use std::io::Read;
+    let mut file = io::BufReader::with_capacity(64 * 1024, file);
+    let mut magic = [0; 8];
+    let mut version = [0; 4];
+    file.read_exact(&mut magic).map_err(|_| invalid())?;
+    file.read_exact(&mut version).map_err(|_| invalid())?;
+    let version = u32::from_le_bytes(version);
+    if &magic != codec::MAGIC || !(1..=codec::VERSION).contains(&version) {
+        return Err(invalid());
+    }
+    let ((mut index, full, base_verified, issues), base_bytes) =
+        codec::read_frame(&mut file, disk_bytes.saturating_sub(12), cancel, |d| {
+            if d.byte()? != 0 || d.byte()? != if cfg!(windows) { 1 } else { 2 } {
+                return Err(invalid());
+            }
+            if codec::get_scope(d)? != scope {
+                return Err(io::Error::other(
+                    "identidad de caché incorrecta; reconstruir con R",
+                ));
+            }
+            let full = match d.u64()? {
+                0 => None,
+                n => Some(n),
+            };
+            let base_verified = if version >= 2 {
+                match d.u64()? {
+                    0 => None,
+                    n => Some(n),
+                }
+            } else {
+                full
+            };
+            let count = d.u32()? as usize;
+            if count > 32 {
+                return Err(invalid());
+            }
+            let mut issues = Vec::new();
+            for _ in 0..count {
+                issues.push((codec::get_path(d)?, codec::get_message(d)?));
+            }
+            let index = codec::get_tree(d, cancel)?;
+            Ok((index, full, base_verified, issues))
+        })?
+        .ok_or_else(invalid)?;
+    let mut end = 12 + base_bytes;
+    let mut records = 0;
+    let mut verified = base_verified;
+    let recovered = loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        let Some((at, frame_bytes)) =
+            codec::read_frame(&mut file, disk_bytes.saturating_sub(end), cancel, |d| {
+                if records >= MAX_RECORDS {
+                    return Err(invalid());
+                }
+                let tag = d.byte()?;
+                if d.u64()? != (records + 1) as u64 {
+                    return Err(invalid());
+                }
+                let at = d.u64()?;
+                let branch = codec::get_path(d)?;
+                match tag {
+                    1 => {
+                        let n = d.u32()? as usize;
+                        if n > codec::MAX_NODES {
+                            return Err(invalid());
+                        }
+                        let mut entries = Vec::new();
+                        for _ in 0..n {
+                            entries.push(codec::get_entry(d)?);
+                        }
+                        index
+                            .refresh_listing(&branch, &entries, at, codec::MAX_NODES)
+                            .map_err(|_| invalid())?;
+                    }
+                    2 => {
+                        let tree = codec::get_tree(d, cancel)?;
+                        index
+                            .replace_branch(&branch, &tree, at, codec::MAX_NODES)
+                            .map_err(|_| invalid())?;
+                    }
+                    3 => {
+                        let removed = d.u32()? as usize;
+                        if removed > codec::MAX_NODES {
+                            return Err(invalid());
+                        }
+                        let mut names = Vec::new();
+                        for _ in 0..removed {
+                            let name = codec::get_path(d)?;
+                            if name.components().count() != 1 {
+                                return Err(invalid());
+                            }
+                            names.push(name.into_os_string());
+                        }
+                        let added = d.u32()? as usize;
+                        if added > codec::MAX_NODES {
+                            return Err(invalid());
+                        }
+                        let mut updates = Vec::new();
+                        for _ in 0..added {
+                            updates.push(codec::get_entry(d)?);
+                        }
+                        if removed + added <= 32 {
+                            index
+                                .apply_small_delta(&branch, &names, &updates, at)
+                                .map_err(|_| invalid())?;
+                        } else {
+                            let mut entries: HashMap<_, _> = index
+                                .listing(&branch)
+                                .map_err(|_| invalid())?
+                                .into_iter()
+                                .map(|e| (e.name.clone(), e))
+                                .collect();
+                            for name in names {
+                                if entries.remove(&name).is_none() {
+                                    return Err(invalid());
+                                }
+                            }
+                            let mut seen = std::collections::HashSet::new();
+                            for entry in updates {
+                                if !seen.insert(entry.name.clone()) {
+                                    return Err(invalid());
+                                }
+                                entries.insert(entry.name.clone(), entry);
+                            }
+                            index
+                                .refresh_listing(
+                                    &branch,
+                                    &entries.into_values().collect::<Vec<_>>(),
+                                    at,
+                                    codec::MAX_NODES,
+                                )
+                                .map_err(|_| invalid())?;
+                        }
+                    }
+                    _ => return Err(invalid()),
+                }
+                Ok(at)
+            })?
+        else {
+            break disk_bytes != end;
+        };
+        records += 1;
+        verified = Some(at);
+        end += frame_bytes;
+    };
+    Ok(Session {
+        scope,
+        index,
+        origin: Origin::Cache,
+        last_full: full,
+        last_verified: verified,
+        load_ms: start.elapsed().as_millis(),
+        scan_ms: 0,
+        save_ms: 0,
+        update_ms: 0,
+        disk_bytes,
+        written_bytes: 0,
+        consulted: 0,
+        changes: Changes::default(),
+        issues,
+        recovered_tail: recovered,
+        path,
+        _lock: Some(lock),
+        end,
+        records,
+        poisoned: false,
+    })
+}
+
+fn scan_without_cache(
+    root: &Path,
+    error: io::Error,
+    cancel: &AtomicBool,
+    progress: &Mutex<ScanProgress>,
+) -> io::Result<Session> {
+    // Never load or write persistent data when the volume identity is uncertain.
+    let adapter = storage::open_root(root)?;
+    let real_root = root.canonicalize()?;
+    let start = Instant::now();
+    let result = scanner::scan(
+        adapter.as_ref(),
+        root.file_name().unwrap_or_default().to_owned(),
+        ScanLimits::default(),
+        cancel,
+        progress,
+    )?;
+    if result.status == ScanStatus::Cancelled || cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    if root.canonicalize()? != real_root {
+        return Err(io::Error::other("la raíz cambió durante el escaneo"));
+    }
+    let scan_ms = start.elapsed().as_millis();
+    let full = (result.status == ScanStatus::Complete).then(now);
+    let mut index = result.index;
+    if let Some(at) = full {
+        index.mark_verified(at);
+    }
+    let mut issues: Vec<_> = result
+        .issues
+        .into_iter()
+        .map(|i| (i.relative_path, i.message))
+        .collect();
+    issues.insert(
+        0,
+        (
+            PathBuf::new(),
+            format!("identidad no verificable; sesión sin caché: {error}"),
+        ),
+    );
+    Ok(Session {
+        scope: Scope {
+            volume: Vec::new(),
+            root_id: 0,
+            logical_root: root.to_owned(),
+            real_root,
+        },
+        index,
+        origin: Origin::Scan,
+        last_full: full,
+        last_verified: full,
+        load_ms: scan_ms,
+        scan_ms,
+        save_ms: 0,
+        update_ms: 0,
+        disk_bytes: 0,
+        written_bytes: 0,
+        consulted: result.progress.entries,
+        changes: Changes::default(),
+        issues,
+        recovered_tail: false,
+        path: PathBuf::new(),
+        _lock: None,
+        end: 0,
+        records: 0,
+        poisoned: false,
+    })
+}
+
+struct Subtree {
+    adapter: Box<dyn StorageAdapter>,
+    prefix: PathBuf,
+}
+impl StorageAdapter for Subtree {
+    fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>> {
+        storage::validate_relative(relative)?;
+        self.adapter.open_directory(&self.prefix.join(relative))
+    }
+    fn directory_stamp(&self, relative: &Path) -> io::Result<Option<u128>> {
+        self.adapter.directory_stamp(&self.prefix.join(relative))
+    }
+    fn can_identify_hardlinks(&self) -> bool {
+        self.adapter.can_identify_hardlinks()
+    }
+    fn supports_allocated_sizes(&self) -> bool {
+        self.adapter.supports_allocated_sizes()
+    }
+}
+
+impl Session {
+    /// Verify one directory, or recursively replace a branch when explicitly requested.
+    /// On persistence failure discard this session and reopen the last valid cache.
+    pub fn update(
+        &mut self,
+        path: &Path,
+        recursive: bool,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other("sesión inválida; volver a cargar"));
+        }
+        let result = self.update_inner(path, recursive, cancel, progress);
+        if result.is_err() {
+            self.poisoned = true;
+            self.index.invalidate(Path::new(""));
+        }
+        result
+    }
+
+    fn update_inner(
+        &mut self,
+        path: &Path,
+        recursive: bool,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<()> {
+        let start = Instant::now();
+        storage::validate_relative(path)?;
+        if self.records >= MAX_RECORDS {
+            return Err(io::Error::other("límite de diario; reconstruir con F"));
+        }
+        if self.is_persistent() {
+            let actual = identity::identify(&self.scope.logical_root)?;
+            if actual != self.scope {
+                return Err(io::Error::other("la identidad de la raíz cambió"));
+            }
+        } else if self.scope.logical_root.canonicalize()? != self.scope.real_root {
+            return Err(io::Error::other("la raíz cambió durante la sesión"));
+        }
+        let adapter = storage::open_root(&self.scope.logical_root)?;
+        let was_complete = self
+            .index
+            .find(path)
+            .is_some_and(|id| self.index.nodes()[id as usize].complete);
+        let stamp = adapter
+            .directory_stamp(path)?
+            .ok_or_else(|| io::Error::other("sin marca segura del directorio"))?;
+        let at = now();
+        let mut data = vec![if recursive { 2 } else { 3 }];
+        codec::put_u64(&mut data, (self.records + 1) as u64);
+        codec::put_u64(&mut data, at);
+        codec::put_path(&mut data, path)?;
+        let (entries, tree, consulted) = if recursive {
+            let sub = Subtree {
+                adapter,
+                prefix: path.to_owned(),
+            };
+            let result = scanner::scan(
+                &sub,
+                path.file_name().unwrap_or_default().to_owned(),
+                ScanLimits::default(),
+                cancel,
+                progress,
+            )?;
+            if result.status != ScanStatus::Complete {
+                return Err(io::Error::other(
+                    "rama incompleta o cancelada; se conserva la caché",
+                ));
+            }
+            if sub.directory_stamp(Path::new(""))? != Some(stamp) {
+                return Err(io::Error::other("la rama cambió durante la lectura"));
+            }
+            codec::put_tree(&mut data, &result.index, 0, cancel)?;
+            (Vec::new(), Some(result.index), result.progress.entries)
+        } else {
+            let mut reader = adapter.open_directory(path)?;
+            let mut entries: Vec<Entry> = Vec::new();
+            let mut listing_progress = ScanProgress {
+                current_directory: path.to_owned(),
+                ..Default::default()
+            };
+            while let Some(entry) = reader.next_entry()? {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                if entries.len() >= codec::MAX_NODES {
+                    return Err(io::Error::other("límite de entradas"));
+                }
+                listing_progress.entries += 1;
+                if entry.kind == storage::EntryKind::File {
+                    listing_progress.files += 1;
+                }
+                if entry.kind == storage::EntryKind::Directory {
+                    listing_progress.directories += 1;
+                }
+                entries.push(entry);
+                if entries.len().is_multiple_of(256) {
+                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = listing_progress.clone();
+                }
+            }
+            *progress.lock().unwrap_or_else(|e| e.into_inner()) = listing_progress;
+            if adapter.directory_stamp(path)? != Some(stamp) {
+                return Err(io::Error::other("el directorio cambió durante la lectura"));
+            }
+            put_delta(&mut data, &self.index, path, &entries)?;
+            let n = entries.len() as u64;
+            (entries, None, n)
+        };
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        if data.len() > codec::MAX_FRAME || self.end + data.len() as u64 + 20 > MAX_DISK {
+            return Err(io::Error::other("límite de caché; reconstruir con F"));
+        }
+        // Validate on the live index before appending. Any write failure invalidates
+        // the session, which the caller must discard.
+        let changes = if let Some(tree) = tree {
+            self.index
+                .replace_branch(path, &tree, at, codec::MAX_NODES)?
+        } else {
+            self.index
+                .refresh_listing(path, &entries, at, codec::MAX_NODES)?
+        };
+        self.changes = changes;
+        self.consulted = consulted;
+        self.last_verified = Some(at);
+        self.written_bytes = 0;
+        if self._lock.is_some()
+            && (changes.added != 0
+                || changes.removed != 0
+                || changes.modified != 0
+                || !was_complete)
+        {
+            let mut file = OpenOptions::new().write(true).open(&self.path)?;
+            file.set_len(self.end)?;
+            use std::io::SeekFrom;
+            file.seek(SeekFrom::Start(self.end))?;
+            let bytes = codec::write_frame(&mut file, &data)?;
+            file.sync_all()?;
+            self.end += bytes;
+            self.disk_bytes = self.end;
+            self.written_bytes = bytes;
+            self.records += 1;
+            self.recovered_tail = false;
+        }
+        self.update_ms = start.elapsed().as_millis();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_base_save_keeps_previous_file() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-cache-save-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("cache.rtc");
+        fs::write(&path, b"previous valid cache").unwrap();
+        let result = save_base(&path, b"new cache", &AtomicBool::new(true));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"previous valid cache");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn unverifiable_identity_uses_memory_only() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-volatile-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a"), [0; 3]).unwrap();
+        let mut session = scan_without_cache(
+            &dir,
+            io::Error::other("fixture"),
+            &AtomicBool::new(false),
+            &Mutex::default(),
+        )
+        .unwrap();
+        assert!(!session.is_persistent());
+        assert_eq!(session.index.nodes()[0].logical, 3);
+        fs::write(dir.join("b"), [0; 4]).unwrap();
+        session
+            .update(
+                Path::new(""),
+                false,
+                &AtomicBool::new(false),
+                &Mutex::default(),
+            )
+            .unwrap();
+        assert_eq!(session.index.nodes()[0].logical, 7);
+        assert_eq!(session.written_bytes, 0);
+        drop(session);
+        fs::remove_file(dir.join("a")).unwrap();
+        fs::remove_file(dir.join("b")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}
