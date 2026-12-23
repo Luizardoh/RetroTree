@@ -8,7 +8,7 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 1 | Proyecto Cargo/Git y smoke test SDL2 | Ventana, dibujo, texto, eventos teclado y mando cuando disponible; registro de versión y estrategia link. Sin leer discos reales. |
 | 2 | Backend de solo lectura | Fixtures, escaneo asíncrono, modelo/jerarquía y tamaños, progreso y cancelación; abstracción StorageAdapter. |
 | 3 | Persistencia e incremental | Índice versionado e identidad de alcance, arranque con caché sin reescaneo recursivo, cambios parciales y caché inválida con pruebas. |
-| 4 | Interfaz Treemap + lista | Layout proporcional y determinista, foco D-pad, profundidad, navegación, marcas, raíz seleccionable y estados. Mockup aprobado antes de pulir. |
+| 4 | Interfaz Treemap + lista | Implementada funcionalmente en Windows. Cierre provisional autorizado. Validación física y optimización en ROCKNIX pendientes. |
 | 5 | Operaciones destructivas controladas | Plan de borrado, modal, validación, ejecución solo en fixtures, sincronización y pruebas de seguridad. Bloquear operaciones reales hasta revisión y verificación de plataforma. |
 | 6 | Linux Mint / compilación ARM64 | Retomar laptop cuando usuario decida, inspección ROCKNIX, verificar sysroot/ABI, SDL/backend y rutas. Build reproducible; prueba de diagnóstico en consola. |
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |

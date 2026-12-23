@@ -1,0 +1,252 @@
+//! Navigation state independent of SDL and filesystem I/O.
+use crate::filesystem::index::{Index, NodeId};
+use crate::storage::EntryKind;
+use crate::treemap::{self, Target};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Map,
+    List,
+    Units,
+}
+impl Tab {
+    pub fn step(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Map, true) | (Self::Units, false) => Self::List,
+            (Self::List, true) | (Self::Map, false) => Self::Units,
+            (Self::Units, true) | (Self::List, false) => Self::Map,
+        }
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Location {
+    pub path: PathBuf,
+    pub groups: Vec<Vec<NodeId>>,
+}
+#[derive(Debug)]
+pub struct Browser {
+    pub location: Location,
+    pub tab: Tab,
+    pub depth: u8,
+    pub focus: Option<Target>,
+    pub multiple: bool,
+    pub marks: HashSet<PathBuf>,
+    history: Vec<(Location, Option<Target>)>,
+}
+#[derive(Debug)]
+enum SavedFocus {
+    Path(PathBuf),
+    Other(Vec<NodeId>),
+}
+#[derive(Debug)]
+pub struct Checkpoint {
+    location: Location,
+    focus: Option<SavedFocus>,
+    history: Vec<(Location, Option<SavedFocus>)>,
+}
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            location: Location::default(),
+            tab: Tab::Map,
+            depth: 2,
+            focus: None,
+            multiple: false,
+            marks: HashSet::new(),
+            history: Vec::new(),
+        }
+    }
+}
+impl Browser {
+    pub fn ids(&self, index: &Index) -> Vec<NodeId> {
+        if let Some(ids) = self.location.groups.last() {
+            return ids.clone();
+        }
+        index
+            .find(&self.location.path)
+            .map(|id| treemap::children(index, id))
+            .unwrap_or_default()
+    }
+    pub fn enter(&mut self, index: &Index, target: Target) -> bool {
+        match &target {
+            Target::Node(id) if index.nodes()[*id as usize].kind == EntryKind::Directory => {
+                self.history
+                    .push((self.location.clone(), Some(target.clone())));
+                self.location.path = index.relative_path(*id);
+                self.location.groups.clear();
+            }
+            Target::Other(ids) if ids.len() > 1 => {
+                self.history
+                    .push((self.location.clone(), Some(target.clone())));
+                self.location.groups.push(ids.clone());
+            }
+            _ => return false,
+        }
+        self.focus = None;
+        true
+    }
+    pub fn back(&mut self) -> bool {
+        if let Some((location, focus)) = self.history.pop() {
+            self.location = location;
+            self.focus = focus;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn mark(&mut self, index: &Index, target: &Target) {
+        let Target::Node(id) = target else {
+            return;
+        };
+        let path = index.relative_path(*id);
+        if self.marks.remove(&path) {
+            return;
+        }
+        if !self.multiple {
+            self.marks.clear();
+        }
+        self.marks.insert(path);
+    }
+    pub fn marked_total(&self, index: &Index) -> u128 {
+        self.marks
+            .iter()
+            .filter(|path| !path.ancestors().skip(1).any(|p| self.marks.contains(p)))
+            .filter_map(|p| index.find(p))
+            .map(|id| u128::from(index.nodes()[id as usize].logical))
+            .sum()
+    }
+    /// Save real paths and retain virtual groups only when the update cannot replace their nodes.
+    pub fn checkpoint(&self, index: &Index, affected: Option<&Path>) -> Checkpoint {
+        let group_safe = |ids: &[NodeId]| {
+            let Some(&id) = ids.first() else {
+                return false;
+            };
+            let parent = index.nodes()[id as usize].parent;
+            parent != crate::filesystem::index::NONE
+                && affected.is_none_or(|p| !index.relative_path(parent).starts_with(p))
+        };
+        let location = |l: &Location| {
+            let mut l = l.clone();
+            if !l.groups.iter().all(|g| group_safe(g)) {
+                l.groups.clear();
+            }
+            l
+        };
+        let focus = |t: &Option<Target>| match t {
+            Some(Target::Node(id)) => Some(SavedFocus::Path(index.relative_path(*id))),
+            Some(Target::Other(ids)) if group_safe(ids) => Some(SavedFocus::Other(ids.clone())),
+            _ => None,
+        };
+        Checkpoint {
+            location: location(&self.location),
+            focus: focus(&self.focus),
+            history: self
+                .history
+                .iter()
+                .map(|(l, t)| (location(l), focus(t)))
+                .collect(),
+        }
+    }
+    pub fn restore(&mut self, index: &Index, saved: Checkpoint) {
+        let focus = |t: Option<SavedFocus>| match t {
+            Some(SavedFocus::Path(p)) => index.find(&p).map(Target::Node),
+            Some(SavedFocus::Other(ids)) => Some(Target::Other(ids)),
+            None => None,
+        };
+        let groups = saved.location.groups.clone();
+        self.location = saved.location;
+        self.reconcile(index);
+        self.location.groups = groups;
+        self.history = saved
+            .history
+            .into_iter()
+            .filter(|(l, _)| index.find(&l.path).is_some())
+            .map(|(l, t)| (l, focus(t)))
+            .collect();
+        self.focus = focus(saved.focus);
+    }
+    /// Node IDs may be recycled by an update. Retain only paths that still exist.
+    pub fn reconcile(&mut self, index: &Index) {
+        self.marks.retain(|p| index.find(p).is_some());
+        while index.find(&self.location.path).is_none() {
+            if !self.location.path.pop() {
+                break;
+            }
+        }
+        self.location.groups.clear();
+        self.history.clear();
+        self.focus = None;
+    }
+    pub fn focus_path(&mut self, index: &Index, path: &Path) {
+        self.focus = index.find(path).map(Target::Node);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn defaults_and_tabs() {
+        let b = Browser::default();
+        assert_eq!(b.depth, 2);
+        assert_eq!(Tab::Map.step(true), Tab::List);
+        assert_eq!(Tab::List.step(true), Tab::Units);
+        assert_eq!(Tab::Units.step(true), Tab::Map);
+        assert_eq!(Tab::Map.step(false), Tab::Units);
+    }
+    #[test]
+    fn virtual_history_restores_focus() {
+        let index = crate::filesystem::index::Index::new("root".into());
+        let mut b = Browser::default();
+        let t = Target::Other(vec![1, 2, 3]);
+        assert!(b.enter(&index, t.clone()));
+        assert_eq!(b.ids(&index), vec![1, 2, 3]);
+        assert!(b.back());
+        assert_eq!(b.focus, Some(t));
+        assert!(!b.enter(&index, Target::Other(vec![1])));
+    }
+    #[test]
+    fn virtual_groups_cannot_be_marked() {
+        let index = crate::filesystem::index::Index::new("root".into());
+        let mut b = Browser::default();
+        b.mark(&index, &Target::Other(vec![1, 2]));
+        assert!(b.marks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    #[test]
+    fn virtual_history_survives_updates_outside_its_parent() {
+        let index = crate::test_support::sample();
+        let mut browser = Browser::default();
+        assert!(browser.enter(&index, Target::Other(vec![1, 4])));
+        assert!(browser.enter(&index, Target::Node(1)));
+        let saved = browser.checkpoint(&index, Some(Path::new("Carpeta ñ")));
+        browser.restore(&index, saved);
+        assert!(browser.back());
+        assert_eq!(browser.ids(&index), vec![1, 4]);
+        assert!(browser.back());
+        assert_eq!(browser.focus, Some(Target::Other(vec![1, 4])));
+    }
+    #[test]
+    fn marks_deduplicate_and_update_restores_native_paths() {
+        let index = crate::test_support::sample();
+        let mut b = Browser {
+            multiple: true,
+            ..Browser::default()
+        };
+        b.mark(&index, &Target::Node(1));
+        b.mark(&index, &Target::Node(2));
+        assert_eq!(b.marked_total(&index), 60);
+        assert!(b.enter(&index, Target::Node(1)));
+        b.focus = Some(Target::Node(2));
+        let saved = b.checkpoint(&index, None);
+        b.restore(&index, saved);
+        assert_eq!(b.focus, Some(Target::Node(2)));
+        assert!(b.back());
+        assert_eq!(b.focus, Some(Target::Node(1)));
+    }
+}

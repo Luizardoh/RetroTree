@@ -1,7 +1,7 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
-Estado: fase 3 cerrada provisionalmente por autorización del usuario. Fase 2 cerrada provisionalmente. La validación visual manual Windows sigue pendiente. Fase 1 aceptada en Windows con pruebas de mando físico aplazadas.
+Estado: fase 4 cerrada provisionalmente por el usuario. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows y las pruebas físicas en ROCKNIX siguen pendientes.
 
 ## Estado confirmado por el usuario
 | Elemento | Resultado |
@@ -24,7 +24,7 @@ Estado: fase 3 cerrada provisionalmente por autorización del usuario. Fase 2 ce
 - [x] Fase 1: proyecto Cargo y diagnóstico SDL2 en Windows (debug/release, fmt, clippy, test aprobados; WASD/F11/redimensionado vertical/cierre manual probados; mando/botones físicos pendientes).
 - [x] Fase 2: cierre provisional del escáner y diagnóstico SDL en Windows. Validación manual pendiente.
 - [x] Fase 3: cierre provisional de caché e indexación incremental. Validaciones de plataforma y hardware pendientes.
-- [ ] Fase 4: Treemap/UI.
+- [x] Fase 4: Treemap/UI funcional en Windows, cierre provisional autorizado. Validación física y optimización en ROCKNIX pendientes.
 - [ ] Fase 5: borrado seguro en fixtures.
 - [ ] Fase 6: Linux/ARM64.
 - [ ] Fase 7: ROCKNIX, hardware y paquete.
@@ -42,10 +42,10 @@ Se completó la fase 1 de diagnóstico SDL2 en Windows. La fase 2 dispone de esc
 | /roms como inicio; /roms2 detectada y sistema bajo demanda | Acordada |
 | Eliminar archivos/carpetas, selección múltiple y protección | Acordada como alcance |
 | Nombre RetroTree | Nombre de trabajo |
-| Squarified Treemap | Propuesta técnica base |
-| Caché binaria propia con diario y límites | Implementada en fase 3, pendiente de aprobación |
-| Fuentes finales y política adicional de caché | Por validar |
-| Mapa de botones, estilo, tabs, resolución mínima | Propuestas por aprobar |
+| Squarified Treemap, profundidad inicial 2 y Otros virtual | Acordada para fase 4 |
+| Caché binaria propia con diario y límites | Aceptada provisionalmente en fase 3 |
+| Fuente DejaVu Sans con fontdue | Implementación de fase 4 pendiente de revisión |
+| Mapa de botones, pestañas y profundidad | Acordados; validación visual pendiente |
 | Detección de montajes y links reales; SDK/ABI/backend SDL | Pendiente de inspección |
 | Biblioteca combinada, agrupación tipos, mover/copiar/renombrar | Fuera del MVP propuesto |
 
@@ -58,7 +58,7 @@ Se completó la fase 1 de diagnóstico SDL2 en Windows. La fase 2 dispone de esc
 - Rendimiento medido en fixtures Windows hasta 100.000 archivos. Rendimiento en hardware real pendiente.
 
 ## Próxima tarea
-Revisar fase 3 y realizar las validaciones manuales de Windows con benchmarks/phase2-manual.md y benchmarks/phase3-manual.md cuando haya acceso al equipo. Linux y ROCKNIX siguen pendientes de validación real.
+Revisar la fase 4 y ejecutar benchmarks/phase4-manual.md cuando haya acceso al equipo. Mantener pendientes las validaciones manuales anteriores.
 
 ## Fase 1 — validación SDL2 Windows (registro histórico)
 Aceptación del usuario: 2026-12-21. La detección de mando físico y la verificación de sus botones quedan aplazadas, no aprobadas.
@@ -166,3 +166,21 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Se verificaron los informes y CSV de referencia y optimización en benchmarks/. Las series streaming contienen tres iteraciones por tamaño y escenario. La comparación de memoria residente usa un lector anterior reconstruido.
 - Permanecen pendientes la validación visual manual de Windows, Linux, ARM64, ROCKNIX, FAT/exFAT y recuperación ante cortes eléctricos reales.
 - Fase 4 pendiente de autorización. Guía manual en benchmarks/phase3-manual.md.
+
+### Fase 4 — entrega para revisión
+
+- El usuario autorizó el inicio. La fase permanece abierta hasta su aprobación. El mapa Squarified usa píxeles enteros, referencias reales y agrupaciones virtuales. Profundidad inicial 2 y límite 6.
+- Interfaz SDL2 con Mapa, Lista y Unidades, navegación digital, marcas, menús y estado de la caché. Los trabajos de disco se ejecutan en el trabajador. Los nombres nativos conservan su identidad.
+- Se evaluaron streemap y SDL_ttf. Se eligieron geometría propia y fontdue con DejaVu Sans. Decisiones y límites en ARCHITECTURE.md, UI_SPEC.md y THIRD_PARTY_NOTICES.md.
+- Windows x64, Rust/Cargo 1.97.1. `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (47 pruebas), `cargo build` y `cargo build --release` aprobados.
+- Smoke SDL2 con raíz temporal, acciones de navegación, selección, cancelación y cuatro resoluciones. Capturas reales en benchmarks/screenshots/. Series release de tres iteraciones por tamaño y resolución en benchmarks/phase4-windows.md y sus CSV.
+- Para 100.000 archivos, el mapa jerárquico inicial registró aproximadamente 0,32 ms de mediana. El caso plano requirió aproximadamente 4,2 ms. El proceso SDL superó el objetivo preliminar de RAM. Revisar el coste de SDL/fuentes y medir ARM64 antes de fijar presupuestos.
+- La validación visual manual, el mando físico, Linux, ARM64, ROCKNIX, FAT/exFAT y cortes eléctricos reales siguen pendientes. Las capturas automáticas no constituyen aprobación manual.
+- Guía en benchmarks/phase4-manual.md. El registro anterior al cierre se conserva como referencia. No se implementaron borrado, monitorización permanente ni compresión.
+
+### Cierre provisional de fase 4
+
+- El usuario confirma pantalla 720×720, Wayland/Sway y mando retrogame_joypad con mapeos SDL2 en XF40H. Los índices raw documentados son específicos del dispositivo y no se usan como mapa universal.
+- Se usan los eventos normalizados GameController. Los gatillos se activan a 16.000 y se liberan a 12.000, por dispositivo, evitando repeticiones por fluctuación. Los eventos raw se aceptan solo para mandos sin mapeo SDL.
+- Pruebas Windows repetidas de formato, Clippy, 48 tests y builds debug/release. Se posponen el refinamiento visual y la optimización adicional de RAM hasta disponer de mediciones en la consola.
+- La ejecución de la aplicación, el mando físico, el rendimiento y la validación de almacenamiento en ROCKNIX siguen pendientes. La validación visual manual de Windows sigue pendiente.

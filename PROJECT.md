@@ -52,4 +52,4 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 - Priorizar robustez y consumo sobre añadir funciones.
 
 ## Decisiones aún pendientes
-Resolución mínima (320×240 propuesta, no validada), identidad visual, tipografía, detalle de tabs y atajos, librería de fuentes y empaquetado SDL, tamaño por defecto lógico vs asignado, compatibilidad de caché entre versiones, alcance exacto de monitorización y política de carpetas sensibles en /roms. Resolver con pruebas y aprobación del usuario.
+Fase 4 utiliza profundidad inicial 2, métrica lógica, pestañas Mapa/Lista/Unidades y controles digitales aprobados. Se probaron cuatro resoluciones en Windows. Resolución y mandos físicos, empaquetado ROCKNIX, monitorización y política de carpetas sensibles siguen pendientes.

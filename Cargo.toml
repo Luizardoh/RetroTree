@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+fontdue = "=0.9.3"
 sdl2 = { version = "=0.38.0", features = ["bundled", "static-link"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

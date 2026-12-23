@@ -117,3 +117,44 @@ pub fn open_root(path: &Path) -> io::Result<Box<dyn StorageAdapter>> {
         "unsupported platform",
     ))
 }
+/// Discover only the configured root and the optional ROCKNIX secondary root.
+/// Call on a worker because metadata access can block.
+pub fn available_roots(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    if root.is_absolute() && root.is_dir() {
+        roots.push(root.to_owned());
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if root == Path::new("/roms") || root == Path::new("/roms2") {
+        roots.clear();
+        for path in [Path::new("/roms"), Path::new("/roms2")] {
+            if path.is_dir() {
+                roots.push(path.to_owned());
+            }
+        }
+    }
+    roots
+}
+/// Query capacity only on a worker. Values are total and free bytes on the volume.
+#[cfg(windows)]
+pub fn volume_capacity(root: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut available, mut total, mut free) = (0, 0, 0);
+    // The path is NUL terminated and the three output pointers are valid.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
+    (ok != 0).then_some((total, free))
+}
+#[cfg(target_os = "linux")]
+pub fn volume_capacity(root: &Path) -> Option<(u64, u64)> {
+    let s = rustix::fs::statvfs(root).ok()?;
+    Some((
+        s.f_blocks.saturating_mul(s.f_frsize),
+        s.f_bfree.saturating_mul(s.f_frsize),
+    ))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn volume_capacity(_: &Path) -> Option<(u64, u64)> {
+    None
+}

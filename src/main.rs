@@ -8,6 +8,7 @@ use sdl2::rect::Rect;
 use sdl2::video::FullscreenType;
 
 mod cache_diagnostic;
+mod gui;
 mod scan_diagnostic;
 
 const REFERENCE_WIDTH: u32 = 640;
@@ -17,6 +18,10 @@ fn main() -> Result<(), String> {
     let (scan_root, cache_dir, smoke_test, cache_smoke_test) = scan_diagnostic::parse_args()?;
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let scan_root = scan_root.or_else(|| Some(std::path::PathBuf::from("/roms")));
+    if !smoke_test && !cache_smoke_test {
+        let ui_smoke = std::env::args_os().any(|a| a == "--ui-smoke");
+        return gui::run(scan_root, cache_dir, ui_smoke);
+    }
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let joystick_subsystem = sdl.joystick()?;

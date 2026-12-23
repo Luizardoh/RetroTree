@@ -3,7 +3,7 @@
 ## Principios acordados
 Diseñar para pantalla pequeña horizontal y control digital, no copiar UI de escritorio. Vista principal: Treemap de /roms/; lista como alternativa accesible cuando los bloques son pequeños. No exigir ratón, táctil, analógicos ni teclado. Toda acción esencial debe ser alcanzable con los controles definidos.
 
-## Mapeado propuesto
+## Mapeado aprobado para fase 4
 | Entrada | Acción en vista principal |
 |---|---|
 | D-pad | Foco espacial (lista: arriba/abajo; menús: navegar) |
@@ -16,7 +16,7 @@ Diseñar para pantalla pequeña horizontal y control digital, no copiar UI de es
 | Start | Menú general/configuración/salida |
 | Select | Alternar selección individual/múltiple |
 
-Este mapa es propuesta de UX; el conjunto de hardware (D-pad + ABXY + 4 hombros + Start/Select) sí fue fijado por el usuario. Las teclas extra no sustituyen acciones esenciales. No se exige analog input. No asumir orden físico A/B/X/Y aun cuando SDL normalice controles: mostrar instrucciones según perfil real. En Windows ofrecer asignaciones de teclado documentadas y GameController/Joystick para pruebas; compatibilidad con dispositivos que SDL exponga como teclado o ejes digitales mediante mapeado adaptable.
+El usuario aprobó este mapa para la fase 4. Las teclas extra no sustituyen acciones esenciales. No se exige analog input. No asumir orden físico A/B/X/Y aun cuando SDL normalice controles: mostrar instrucciones según perfil real. En Windows ofrecer asignaciones de teclado documentadas y GameController/Joystick para pruebas; compatibilidad con dispositivos que SDL exponga como teclado o ejes digitales mediante mapeado adaptable.
 
 ## Pantallas
 - Inicio / mapa: ruta lógica, raíz activa, espacio de volumen libre/total, tamaño de carpeta indexada, estado de caché, Treemap, detalle del foco, leyenda de acciones. Separar capacidad global de datos del alcance indexado.
@@ -47,15 +47,27 @@ Wireframe ilustrativo, no áreas a escala ni tamaños definitivos. Buscar legibi
 
 ## Treemap y foco
 - Algoritmo Squarified Treemap: ordenar tamaños positivos de forma estable, dividir área proporcional y minimizar relaciones extremas. Probar sumas, bounds y ausencia de solapamientos; redondeo de píxeles sin huecos indebidos.
-- Mostrar nivel actual y subdivisiones según profundidad. Mantener separación/grosor de bordes legible. Agrupar elementos demasiado pequeños como «Otros» virtual, nunca como un objeto físicamente borrable. A abre lista de esos elementos. Mostrar también entradas tamaño cero en lista; no inventar espacio.
-- Foco por D-pad: considerar semiplano direccional, bordes compartidos, solapamiento perpendicular/distancia; desempate determinista. Evitar saltos arbitrarios; no circular en el borde salvo opción acordada.
+- Mostrar nivel actual y subdivisiones según profundidad. Mantener separación/grosor de bordes legible. Agrupar elementos demasiado pequeños como «Otros» virtual, nunca como un objeto físicamente borrable. A expande esos elementos en el mapa y B vuelve a la vista anterior. Mostrar también entradas tamaño cero en lista; no inventar espacio.
+- Foco por D-pad: considerar semiplano direccional, bordes compartidos, solapamiento perpendicular/distancia; desempate determinista. En fase 4, el foco horizontal recorre los hermanos de forma circular para alcanzar todos los bloques.
 - Mantener foco al cambiar mapa/lista o refrescar, preferir mismo NodeId; si desaparece, seleccionar vecino o padre válido. Distinguir claramente foco, marca y estado inaccesible mediante borde/forma además de color.
 - Profundidad aumenta subdivisiones sin escanear automáticamente todos los descendientes; indicar ramas incompletas y ofrecer refresco explícito.
 - Selección múltiple y foco son independientes. Definir marcas dentro de una raíz/volumen (MVP); limpiar o pedir confirmación al cambiar volumen. Evitar contabilizar hijo y su ancestro dos veces.
 - Ninguna pulsación directa borra datos. Propuesta: elegir Eliminar en Y, ver previsualización, enfocar Confirmar, soltar A previo y mantener A 2 s, B cancela; no aceptar auto-repetición como confirmación. Accesibilidad y tiempo pueden ajustarse después.
 
-## Perfil y remapeo
+## Perfil y remapeo previstos
 Mapear entradas a acciones (NAV_*, CONFIRM, BACK, MARK, CONTEXT, PREV_TAB, NEXT_TAB, DEPTH_DEC, DEPTH_INC, MENU, SELECT_MODE). Asistente de remapeo para mandos desconocidos, sin dejar usuario sin BACK/CONFIRM; valores por defecto y restauración. Persistir perfiles bajo ID estable de dispositivo cuando sea posible. Implementar repetición controlada solo para navegación, no para acciones destructivas. Presentación de botones según perfil, no suposición de hardware.
 
-## Diseño pendiente
+## Diseño y validación
 Paleta, tipografía, contraste, tamaño mínimo, estilo de bloques y densidad visual. Proponer mockups originales al usuario antes de comprometer diseño final. No duplicar interfaz de herramientas Windows. Comprobar fuentes/licencias y escalado en la consola.
+
+## Implementación de fase 4
+
+Mapa inicia con profundidad 2 y admite niveles 1–6. A entra en una carpeta o expande Otros. B vuelve a la vista anterior y restaura el foco si sigue disponible. En el mapa, abajo entra en un contenedor visible y arriba vuelve a él cuando no hay un hermano arriba. Los hermanos se recorren espacialmente con preferencia por alineación y distancia. En los extremos se permite recorrer los hermanos en orden para asegurar acceso. El contorno blanco y turquesa indica foco. El contorno ámbar indica marca. [D], [F], [L], [+] y ! distinguen tipos y estados.
+
+Lista virtualiza filas, incluye archivos de cero bytes y se ordena por tamaño o nombre desde Y. Mapa y Lista comparten ubicación y grupos. Un contenedor visual seleccionado se puede abrir para acceder a su contenido. Un grupo virtual no se puede marcar. En modo individual se conserva una sola marca al abandonar el modo múltiple. Los agregados evitan sumar descendientes de una carpeta marcada.
+
+Start muestra estado, modos, carga, reconstrucción, compactación, cancelación y salida. Y ofrece información, abrir, ordenar, marcar, verificar y actualizar rama. La información extensa se desplaza con arriba/abajo. Las ramas no verificadas se indican como posiblemente desactualizadas. La barra de volumen refleja capacidad consultada cuando existe. El tamaño indexado del panel se calcula sobre la ubicación visible.
+
+Teclado de prueba: flechas, Enter/Espacio, Escape/Retroceso, X/Y, Q/E, corchetes, F1 y Tab. Los mandos con perfil SDL usan botones normalizados y gatillos digitales. Para un mando sin perfil, la cruceta tipo hat funciona y `RETROTREE_JOY_BUTTONS` permite asociar índices de botón desde cero, separados por comas, usando `a,b,x,y,l1,r1,l2,r2,start,select` o una entrada vacía para omitir. La asignación física sigue pendiente de prueba.
+
+`RETROTREE_FPS` limita la frecuencia durante actividad entre 10 y 120, con 60 por defecto. En reposo se esperan eventos. Las cuatro resoluciones probadas y capturas reales se documentan en benchmarks/phase4-windows.md. La validación visual física permanece pendiente.

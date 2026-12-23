@@ -35,6 +35,8 @@ pub fn parse_args() -> Result<(Option<PathBuf>, Option<PathBuf>, bool, bool), St
                 return Err("--cache-dir requiere una ruta absoluta".into());
             }
             cache_dir = Some(path);
+        } else if arg == "--ui-smoke" && !smoke {
+            // The graphical smoke test uses the same explicit root and cache options.
         } else if arg == "--cache-smoke-test" && !cache_smoke {
             cache_smoke = true;
         } else if arg == "--smoke-test" && !smoke {

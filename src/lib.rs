@@ -45,3 +45,42 @@ mod tests {
         assert_eq!(ui_scale(160, 90), 0.5);
     }
 }
+pub mod browser;
+pub mod treemap;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::filesystem::index::{Index, NodeId};
+    use crate::storage::{Entry, EntryKind};
+    pub fn add(
+        index: &mut Index,
+        parent: NodeId,
+        name: &str,
+        kind: EntryKind,
+        size: u64,
+    ) -> NodeId {
+        index.add(
+            parent,
+            Entry {
+                name: name.into(),
+                kind,
+                logical: Some(size),
+                allocated: None,
+                identity: None,
+                links: None,
+                modified_ns: None,
+            },
+            true,
+        )
+    }
+    pub fn sample() -> Index {
+        let mut index = Index::new("root".into());
+        let dir = add(&mut index, 0, "Carpeta ñ", EntryKind::Directory, 0);
+        add(&mut index, dir, "日本語.rom", EntryKind::File, 60);
+        add(&mut index, dir, "vacío", EntryKind::File, 0);
+        add(&mut index, 0, "suelto.rom", EntryKind::File, 40);
+        index.nodes[dir as usize].logical = 60;
+        index.nodes[0].logical = 100;
+        index
+    }
+}

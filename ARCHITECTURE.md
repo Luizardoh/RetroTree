@@ -8,13 +8,13 @@
 - StorageAdapter comparte el protocolo de lectura; los adaptadores Windows y Linux aíslan metadatos y límites de volumen mediante `cfg`.
 - `duit-format` queda como candidato opcional para importación/exportación futura. No se incorpora al arranque ni se usa `--ignore-rust-version` en producción. No se ejecutará ncdu como proceso externo.
 - Caché propia v2 con base binaria y diario de cambios, lectura streaming, compatibilidad de lectura con v1 y compactación manual. Arquitectura aceptada en el cierre provisional de fase 3. Véase CACHE_FORMAT.md. La compresión queda aplazada hasta disponer de mediciones.
-- `streemap` será la primera opción a evaluar en fase 4. Lintree queda como alternativa de portado con sus avisos de licencia.
+- En fase 4 se evaluó streemap. Se implementó Squarified con límites y redondeo de píxeles propios. Lintree se conserva como referencia en RESEARCH.md.
 - La investigación y sus límites se conservan en RESEARCH.md.
 | Componente | Elección |
 |---|---|
 | Lenguaje/build | Rust estable, Cargo, Cargo.lock |
 | Gráficos / entrada | SDL2 mediante crate sdl2 |
-| Fuentes | SDL2_ttf o fontdue; evaluar primero empaquetado y calidad; no exigir ambos |
+| Fuentes | fontdue 0.9.3 y DejaVu Sans redistribuible, con caché de 512 texturas |
 | Sistema de archivos | std::fs en Windows; rustix 1.1.6 en Linux para descriptores y apertura restringida |
 | Concurrencia | std::thread, cancelación atómica, progreso compartido y canal de resultado |
 | Serialización | Formato binario propio para caché. JSON para configuración sigue pendiente |
@@ -23,7 +23,7 @@
 | Compresión | Aplazada. Evaluar solo tras medir en una fase posterior |
 | Errores y logs | Result, error tipado (thiserror opcional), log estructurado sin rutas sensibles en informes compartidos |
 
-SDL2 0.38.0 usa bundled y static-link. El diagnóstico utiliza una fuente bitmap propia. Las fuentes finales, notificaciones y compresión siguen pendientes de evaluación. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
+SDL2 0.38.0 usa bundled y static-link. La interfaz de fase 4 usa fontdue y DejaVu Sans. Las notificaciones y compresión siguen pendientes. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
 
 ## Responsabilidades
 ```text
@@ -92,7 +92,7 @@ No es necesario crear todos los archivos vacíos de antemano. Separar platform-s
 - ScanHandle ofrece progreso agrupado y un resultado completo, parcial, cancelado o error. SDL consulta sin esperar al worker. El índice se entrega al terminar.
 - OperationPlan: volumen esperado, raíces autorizadas, lista de targets reales, identidades observadas, estimación y advertencias; regenerar/reconfirmar si cambian.
 - CacheHeader: versión de esquema, ID de volumen, alcance, timestamp del último escaneo completo, indicador de completitud, checksum o validación estructural y límites.
-- La carga y la persistencia se ejecutan en workers. El modo inteligente verifica listados inmediatos al navegar y al iniciar en la raíz. El modo manual espera una acción. El modo completo permite solicitar una reconstrucción explícita. Los datos no verificados se muestran como potencialmente antiguos.
+- La carga y la persistencia se ejecutan en workers. El modo inteligente verifica listados inmediatos al navegar. El arranque con caché conserva la frescura como desconocida hasta verificar. El modo manual espera una acción. El modo completo permite solicitar una reconstrucción explícita. Los datos no verificados se muestran como potencialmente antiguos.
 - El diario agrupa cambios por directorio. Una actualización recursiva explícita registra la rama. Los agregados se actualizan hacia la raíz, con recálculo global si hay enlaces duros identificables.
 - Representaciones de mapa y lista derivadas de los mismos datos; geometría cacheada por generación, directorio, profundidad, filtro y viewport.
 
@@ -109,3 +109,14 @@ Fuentes técnicas de referencia
 
 - [openat2(2), historial y flags](https://man7.org/linux/man-pages/man2/openat2.2.html)
 - [proc_pid_fdinfo(5), identificador de montaje](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+## Fase 4 — geometría e interfaz
+
+- `src/treemap.rs` calcula bloques Squarified sobre los tamaños lógicos del índice. Ordena por tamaño e ID y reparte franjas en coordenadas enteras con límites compartidos. Las áreas se aproximan al píxel disponible. Los bordes y cabeceras reservan espacio dentro de cada carpeta.
+- La evaluación de [streemap 0.1.0](https://docs.rs/streemap/0.1.0/streemap/) confirmó una API genérica útil y pruebas preliminares positivas en RESEARCH.md. Su escala utiliza división del tipo numérico y entrega rectángulos continuos al usar flotantes. Para garantizar bordes enteros compartidos, agrupación, jerarquía y foco se implementó la variante local del algoritmo publicado. [Lintree](https://github.com/PatchMon/lintree) sigue como referencia MIT para terminal. No se incorporó código de ambos proyectos.
+- Los bloques guardan referencias a nodos reales y al contenedor visual. Otros agrupa por área proyectada y presupuesto de bloques. Al expandir se divide el grupo en subconjuntos más pequeños. Los ceros se consultan en Lista. No se altera el índice.
+- `src/browser.rs` conserva ubicación, historial, marcas y profundidad. Las marcas usan rutas nativas relativas. Antes de mover el índice al trabajador se guardan rutas de foco e historial y se resuelven contra la nueva generación. Los grupos virtuales se conservan si la actualización no puede reemplazar sus nodos. En caso contrario se vuelve a su ubicación real.
+- `src/gui/` contiene SDL2, fuentes y un trabajador. El trabajador carga, verifica, compacta y consulta capacidad. El hilo SDL conserva una escena visual acotada mientras trabaja. El mapa se reutiliza por generación, ubicación/grupo, profundidad y dimensiones. La métrica actual es lógica y no hay filtros.
+- [fontdue](https://docs.rs/fontdue/0.9.3/fontdue/) permite rasterizar en Rust y distribuir una fuente con la aplicación. [SDL_ttf](https://github.com/libsdl-org/SDL_ttf) ofrece integración con SDL y FreeType, con costes adicionales de compilación y distribución nativa. Se eligió fontdue, escala 16, sin sustituciones tipográficas y con hasta 512 texturas. DejaVu Sans cubre muchos alfabetos, pero no todos los caracteres Unicode. Los glifos ausentes se representan con un sustituto visual. Las rutas nativas se conservan intactas. Véase THIRD_PARTY_NOTICES.md.
+- Se mantienen Smart, Manual y Full. Smart verifica el listado inmediato de una carpeta al abrirla. Full solicita una reconstrucción explícita. Un archivo abierto en la interfaz muestra sus metadatos. No se ejecutan archivos ni se invocan aplicaciones externas.
+- Capacidad y raíces se consultan en el trabajador. En Windows los tamaños físicos e identidades de enlaces duros pueden faltar. Las unidades y perfiles físicos requieren validación en destino. Los datos de caché nunca autorizan borrado.

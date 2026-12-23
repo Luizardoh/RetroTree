@@ -1,0 +1,1715 @@
+mod render;
+mod worker;
+
+use render::{ACCENT, BG, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, outline, palette};
+use retrotree::browser::{Browser, Tab};
+use retrotree::filesystem::cache::{Mode, Session};
+use retrotree::filesystem::index::NodeId;
+use retrotree::storage::EntryKind;
+use retrotree::treemap::{self, Block, Direction, Rect, Target};
+use sdl2::{
+    controller::{Axis, Button},
+    event::{Event, WindowEvent},
+    keyboard::Keycode,
+    pixels::Color,
+};
+use sdl2::{render::Canvas, video::Window};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use worker::{Job, Worker};
+
+const MAX_DEPTH: u8 = 6;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    B,
+    X,
+    Y,
+    L1,
+    R1,
+    L2,
+    R2,
+    Start,
+    Select,
+}
+#[derive(Clone)]
+enum Command {
+    Status,
+    Sort,
+    Info,
+    Open,
+    Mark,
+    Verify(bool),
+    Mode(Mode),
+    Rebuild,
+    Reload,
+    Compact,
+    Cancel,
+    Exit,
+}
+enum Modal {
+    Menu(String, Vec<(String, Command)>, usize),
+    Info(Vec<String>, usize),
+}
+#[derive(Clone)]
+struct Visual {
+    block: Block,
+    label: String,
+    kind: EntryKind,
+    marked: bool,
+    complete: bool,
+}
+#[derive(Clone)]
+struct Row {
+    id: NodeId,
+    label: String,
+    kind: EntryKind,
+    size: u64,
+    marked: bool,
+}
+#[derive(Default)]
+struct Scene {
+    blocks: Vec<Visual>,
+    rows: Vec<Row>,
+    details: Vec<String>,
+    total_rows: usize,
+    scope_total: u128,
+}
+#[derive(Clone, Copy)]
+struct Frame {
+    header: Rect,
+    tabs: Rect,
+    path: Rect,
+    map: Rect,
+    detail: Rect,
+    footer: Rect,
+    font: u16,
+}
+fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    Rect { x, y, w, h }
+}
+fn frame(w: u32, h: u32) -> Frame {
+    let small = w < 500 || h < 320;
+    let (head, tabs, path, detail, foot, font) = if small {
+        (20, 20, 18, 42, 30, 11)
+    } else {
+        (28, 26, 24, 60, 38, 15)
+    };
+    let head = head.min(h / 5);
+    let tabs = tabs.min(h / 5);
+    let path = path.min(h / 5);
+    let detail = detail.min(h / 4);
+    let foot = foot.min(h / 6);
+    let y = head + tabs + path;
+    let available = h.saturating_sub(y + detail + foot);
+    Frame {
+        header: rect(0, 0, w, head),
+        tabs: rect(0, head as i32, w, tabs),
+        path: rect(0, (head + tabs) as i32, w, path),
+        map: rect(
+            3,
+            y as i32 + 2,
+            w.saturating_sub(6),
+            available.saturating_sub(4),
+        ),
+        detail: rect(0, (y + available) as i32, w, detail),
+        footer: rect(0, (h - foot) as i32, w, foot),
+        font,
+    }
+}
+fn line(r: Rect, n: u32) -> Rect {
+    let h = r.h / 3;
+    rect(r.x + 5, r.y + (h * n) as i32, r.w.saturating_sub(10), h)
+}
+fn kind(k: EntryKind) -> &'static str {
+    match k {
+        EntryKind::Directory => "Carpeta",
+        EntryKind::File => "Archivo",
+        EntryKind::Link => "Enlace",
+        EntryKind::Special => "Especial",
+        EntryKind::Boundary => "Límite",
+        EntryKind::Unknown => "Desconocido",
+    }
+}
+fn glyph(k: EntryKind) -> &'static str {
+    match k {
+        EntryKind::Directory => "[D]",
+        EntryKind::File => "[F]",
+        EntryKind::Link => "[L]",
+        _ => "[?]",
+    }
+}
+fn physical(n: Option<u64>) -> String {
+    n.map(|v| format_size(v.into()))
+        .unwrap_or_else(|| "no disponible".into())
+}
+
+struct App {
+    root: Option<PathBuf>,
+    dir: PathBuf,
+    roots: Vec<PathBuf>,
+    capacity: Option<(u64, u64)>,
+    session: Option<Session>,
+    worker: Option<Worker>,
+    browser: Browser,
+    mode: Mode,
+    scene: Scene,
+    modal: Option<Modal>,
+    message: String,
+    notice: Option<String>,
+    dirty: bool,
+    width: u32,
+    height: u32,
+    row: usize,
+    list: Vec<NodeId>,
+    unit: usize,
+    running: bool,
+    closing: bool,
+    started: Instant,
+    checkpoint: Option<retrotree::browser::Checkpoint>,
+    generation: u64,
+    map_key: Option<(u64, PathBuf, u64, u8, u32, u32)>,
+    sort_name: bool,
+    marked_bytes: u128,
+}
+impl App {
+    fn new(root: Option<PathBuf>, dir: Option<PathBuf>, w: u32, h: u32) -> Self {
+        let mut app = Self {
+            root: root.clone(),
+            dir: worker::cache_dir(dir),
+            roots: Vec::new(),
+            session: None,
+            worker: None,
+            capacity: None,
+            browser: Browser::default(),
+            mode: Mode::Smart,
+            scene: Scene::default(),
+            modal: None,
+            message: String::new(),
+            notice: None,
+            dirty: true,
+            width: w,
+            height: h,
+            row: 0,
+            list: Vec::new(),
+            unit: 0,
+            running: true,
+            closing: false,
+            started: Instant::now(),
+            checkpoint: None,
+            generation: 0,
+            map_key: None,
+            sort_name: false,
+            marked_bytes: 0,
+        };
+        if let Some(root) = root {
+            app.start(Job::Open(root, false));
+        } else {
+            app.browser.tab = Tab::Units;
+            app.message = "Configure una raíz con --scan-root".into();
+        }
+        app
+    }
+    fn start(&mut self, job: Job) {
+        if self.worker.is_some() {
+            return;
+        }
+        self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact) {
+            self.session.as_ref().map(|s| {
+                self.browser.checkpoint(
+                    &s.index,
+                    match &job {
+                        Job::Update(p, _) => Some(p.as_path()),
+                        _ => None,
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        self.notice = None;
+        self.started = Instant::now();
+        self.worker = Some(Worker::start(
+            job,
+            self.session.take(),
+            self.dir.clone(),
+            self.roots.clone(),
+        ));
+        self.message = "Operación en curso".into();
+    }
+    fn request_exit(&mut self) {
+        if let Some(w) = &self.worker {
+            w.cancel();
+            self.closing = true;
+            self.message = "Cerrando".into();
+        } else {
+            self.running = false;
+        }
+    }
+    fn poll(&mut self) {
+        let result = self.worker.as_mut().and_then(Worker::poll);
+        if let Some(result) = result {
+            self.worker = None;
+            self.session = result.session;
+            self.roots = result.roots;
+            self.capacity = result.capacity;
+            self.notice = if result.cancelled {
+                None
+            } else {
+                result.error.clone()
+            };
+            self.message = if result.cancelled {
+                Some("Operación cancelada".into())
+            } else {
+                result.error
+            }
+            .unwrap_or_else(|| "Operación completada".into());
+            if let Some(s) = &self.session {
+                self.root = Some(s.scope.logical_root.clone());
+                if let Some(saved) = self.checkpoint.take() {
+                    self.browser.restore(&s.index, saved);
+                } else {
+                    self.browser.reconcile(&s.index);
+                }
+                self.marked_bytes = self.browser.marked_total(&s.index);
+                self.generation = self.generation.wrapping_add(1);
+                self.map_key = None;
+                self.row = 0;
+            }
+            self.dirty = true;
+            if self.closing {
+                self.running = false;
+            }
+        }
+    }
+    fn rebuild_scene(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        let f = frame(self.width, self.height);
+        let Some(s) = &self.session else {
+            return;
+        };
+        let index = &s.index;
+        let mut scene = Scene::default();
+        let group_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.browser.location.groups.last().hash(&mut h);
+            h.finish()
+        };
+        let key = (
+            self.generation,
+            self.browser.location.path.clone(),
+            group_hash,
+            self.browser.depth,
+            f.map.w,
+            f.map.h,
+        );
+        let ids = if self.browser.tab == Tab::List
+            || (self.browser.tab == Tab::Map && self.map_key.as_ref() != Some(&key))
+        {
+            self.browser.ids(index)
+        } else {
+            Vec::new()
+        };
+        scene.scope_total = if let Some(group) = self.browser.location.groups.last() {
+            group
+                .iter()
+                .map(|&id| u128::from(index.nodes()[id as usize].logical))
+                .sum()
+        } else {
+            index
+                .find(&self.browser.location.path)
+                .map_or(0, |id| u128::from(index.nodes()[id as usize].logical))
+        };
+        if self.browser.tab == Tab::Map {
+            if self.map_key.as_ref() == Some(&key) {
+                scene.blocks = std::mem::take(&mut self.scene.blocks);
+            } else {
+                for block in treemap::layout_view(
+                    index,
+                    &ids,
+                    f.map,
+                    self.browser.depth,
+                    !self.browser.location.groups.is_empty(),
+                ) {
+                    let (label, k, marked, complete) = match &block.target {
+                        Target::Node(id) => {
+                            let n = &index.nodes()[*id as usize];
+                            (
+                                n.name.to_string_lossy().into_owned(),
+                                n.kind,
+                                self.browser.marks.contains(&index.relative_path(*id)),
+                                n.complete,
+                            )
+                        }
+                        Target::Other(ids) => (
+                            format!("Otros ({})", ids.len()),
+                            EntryKind::Special,
+                            false,
+                            false,
+                        ),
+                    };
+                    scene.blocks.push(Visual {
+                        block,
+                        label,
+                        kind: k,
+                        marked,
+                        complete,
+                    });
+                }
+                self.map_key = Some(key);
+            }
+            if !scene
+                .blocks
+                .iter()
+                .any(|v| Some(&v.block.target) == self.browser.focus.as_ref())
+            {
+                self.browser.focus = scene.blocks.first().map(|v| v.block.target.clone());
+            }
+        }
+        if self.browser.tab == Tab::List {
+            self.list = ids;
+            self.list.sort_unstable_by(|&a, &b| {
+                let x = &index.nodes()[a as usize];
+                let y = &index.nodes()[b as usize];
+                if self.sort_name {
+                    x.name
+                        .cmp(&y.name)
+                        .then(y.logical.cmp(&x.logical))
+                        .then(a.cmp(&b))
+                } else {
+                    y.logical
+                        .cmp(&x.logical)
+                        .then(x.name.cmp(&y.name))
+                        .then(a.cmp(&b))
+                }
+            });
+            self.row = self
+                .browser
+                .focus
+                .as_ref()
+                .and_then(|t| match t {
+                    Target::Node(id) => self.list.iter().position(|v| v == id),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            self.browser.focus = self.list.get(self.row).copied().map(Target::Node);
+        }
+        if self.browser.tab != Tab::Map {
+            scene.blocks = std::mem::take(&mut self.scene.blocks);
+        }
+        self.scene = scene;
+        self.dirty = false;
+        self.refresh_details();
+    }
+    fn refresh_details(&mut self) {
+        let Some(s) = &self.session else {
+            return;
+        };
+        let index = &s.index;
+        self.scene.details = match &self.browser.focus {
+            Some(Target::Node(id)) if (*id as usize) < index.nodes().len() => {
+                let n = &index.nodes()[*id as usize];
+                let path = s.scope.logical_root.join(index.relative_path(*id));
+                let total = self.scene.scope_total;
+                let percent = if total == 0 {
+                    0.0
+                } else {
+                    n.logical as f64 * 100.0 / total as f64
+                };
+                let marked = self.browser.marks.contains(&index.relative_path(*id));
+                let count = if n.kind == EntryKind::Directory {
+                    let (mut dirs, mut files) = (0usize, 0usize);
+                    let mut child = n.first_child;
+                    while child != retrotree::filesystem::index::NONE {
+                        let entry = &index.nodes()[child as usize];
+                        if entry.kind == EntryKind::Directory {
+                            dirs += 1;
+                        } else {
+                            files += 1;
+                        }
+                        child = entry.next_sibling;
+                    }
+                    format!(" · {} archivos/otros, {} carpetas", files, dirs)
+                } else {
+                    String::new()
+                };
+                vec![
+                    format!(
+                        "{} · {} · {:.1}%{}",
+                        kind(n.kind),
+                        format_size(n.logical.into()),
+                        percent,
+                        count
+                    ),
+                    format!(
+                        "Físico: {} · {} · {}",
+                        physical(n.allocated),
+                        if n.complete { "completo" } else { "incompleto" },
+                        if marked { "marcado" } else { "sin marcar" }
+                    ),
+                    path.display().to_string(),
+                ]
+            }
+            Some(Target::Other(ids)) => vec![
+                format!("Otros · {} elementos · agrupación virtual", ids.len()),
+                format_size(
+                    ids.iter()
+                        .map(|&id| u128::from(index.nodes()[id as usize].logical))
+                        .sum(),
+                ),
+                "A expandir · B regresar".into(),
+            ],
+            _ => vec!["Sin selección".into()],
+        };
+    }
+    fn switch_tab(&mut self, forward: bool) {
+        let next = self.browser.tab.step(forward);
+        if self.browser.tab == Tab::Map
+            && next == Tab::List
+            && self.browser.location.groups.is_empty()
+            && let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone())
+        {
+            let id = match &target {
+                Target::Node(id) => Some(*id),
+                Target::Other(ids) => ids.first().copied(),
+            };
+            if let Some(id) = id {
+                let parent = s.index.nodes()[id as usize].parent;
+                if parent != retrotree::filesystem::index::NONE
+                    && s.index.relative_path(parent) != self.browser.location.path
+                {
+                    self.browser.enter(&s.index, Target::Node(parent));
+                }
+                if matches!(target, Target::Other(_)) {
+                    self.browser.enter(&s.index, target);
+                } else {
+                    self.browser.focus = Some(target);
+                }
+            }
+        }
+        self.browser.tab = next;
+        self.dirty = true;
+    }
+    fn open(&mut self) {
+        if self.worker.is_some() {
+            return;
+        }
+        if self.browser.tab == Tab::Units {
+            if let Some(root) = self.roots.get(self.unit).cloned() {
+                if Some(&root) != self.root.as_ref() {
+                    self.browser = Browser::default();
+                    self.browser.tab = Tab::Map;
+                    self.root = Some(root.clone());
+                    self.scene = Scene::default();
+                    self.start(Job::Open(root, false));
+                } else {
+                    self.browser.tab = Tab::Map;
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
+        let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone()) else {
+            return;
+        };
+        if self.browser.enter(&s.index, target.clone()) {
+            self.row = 0;
+            self.dirty = true;
+            if self.mode == Mode::Smart && self.browser.location.groups.is_empty() {
+                self.rebuild_scene();
+                if self.browser.tab == Tab::List {
+                    self.refresh_rows(frame(self.width, self.height));
+                }
+                self.start(Job::Update(self.browser.location.path.clone(), false));
+            }
+        } else if matches!(target, Target::Node(_)) {
+            self.info();
+        }
+    }
+    fn info(&mut self) {
+        self.refresh_details();
+        self.modal = Some(Modal::Info(self.scene.details.clone(), 0));
+    }
+    fn mark(&mut self) {
+        if let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone()) {
+            self.browser.mark(&s.index, &target);
+            self.sync_marks();
+        }
+    }
+    fn sync_marks(&mut self) {
+        if let Some(s) = &self.session {
+            self.marked_bytes = self.browser.marked_total(&s.index);
+            for v in &mut self.scene.blocks {
+                if let Target::Node(id) = v.block.target {
+                    v.marked = self.browser.marks.contains(&s.index.relative_path(id));
+                }
+            }
+            self.refresh_details();
+        }
+    }
+    fn context(&mut self) {
+        self.modal = Some(Modal::Menu(
+            "Elemento".into(),
+            vec![
+                ("Información".into(), Command::Info),
+                ("Ordenar por nombre/tamaño".into(), Command::Sort),
+                ("Abrir".into(), Command::Open),
+                ("Marcar / desmarcar".into(), Command::Mark),
+                ("Verificar".into(), Command::Verify(false)),
+                ("Actualizar rama".into(), Command::Verify(true)),
+            ],
+            0,
+        ));
+    }
+    fn menu(&mut self) {
+        self.modal = Some(Modal::Menu(
+            "RetroTree".into(),
+            vec![
+                ("Estado de índice y caché".into(), Command::Status),
+                ("Modo inteligente".into(), Command::Mode(Mode::Smart)),
+                ("Modo manual".into(), Command::Mode(Mode::Manual)),
+                ("Modo completo".into(), Command::Mode(Mode::Full)),
+                ("Cargar caché".into(), Command::Reload),
+                ("Escaneo completo".into(), Command::Rebuild),
+                ("Compactar caché".into(), Command::Compact),
+                ("Cancelar operación".into(), Command::Cancel),
+                ("Salir".into(), Command::Exit),
+            ],
+            0,
+        ));
+    }
+    fn command(&mut self, c: Command) {
+        match c {
+            Command::Status => {
+                let mut lines = vec![
+                    format!("Modo {:?} · {}", self.mode, self.message),
+                    format!(
+                        "Marcados: {} · {}",
+                        self.browser.marks.len(),
+                        format_size(self.marked_bytes)
+                    ),
+                ];
+                if let Some(s) = &self.session {
+                    lines.push(format!(
+                        "Origen {:?} · carga {} ms · caché {}",
+                        s.origin,
+                        s.load_ms,
+                        format_size(s.disk_bytes.into())
+                    ));
+                    lines.push(format!("Escaneo completo UTC: {}", date(s.last_full)));
+                    lines.push(format!("Verificación UTC: {}", date(s.last_verified)));
+                    lines.push(format!(
+                        "Actualización {} ms · +{} -{} ~{}",
+                        s.update_ms, s.changes.added, s.changes.removed, s.changes.modified
+                    ));
+                    lines.push(format!(
+                        "Volumen: {}",
+                        self.capacity
+                            .map(|(t, f)| format!(
+                                "{} usados / {} libres",
+                                format_size(t.saturating_sub(f).into()),
+                                format_size(f.into())
+                            ))
+                            .unwrap_or_else(|| "capacidad no disponible".into())
+                    ));
+                    lines.push("Las ramas no visitadas pueden estar desactualizadas.".into());
+                    lines.extend(
+                        s.issues
+                            .iter()
+                            .take(3)
+                            .map(|(p, e)| format!("{}: {e}", p.display())),
+                    );
+                }
+                self.modal = Some(Modal::Info(lines, 0));
+            }
+            Command::Sort => {
+                self.sort_name = !self.sort_name;
+                self.dirty = true;
+                self.message = if self.sort_name {
+                    "Orden por nombre"
+                } else {
+                    "Orden por tamaño"
+                }
+                .into();
+            }
+            Command::Info => self.info(),
+            Command::Open => self.open(),
+            Command::Mark => self.mark(),
+            Command::Cancel => {
+                if let Some(w) = &self.worker {
+                    w.cancel();
+                    self.message = "Cancelando".into();
+                }
+            }
+            Command::Exit => self.request_exit(),
+            Command::Mode(m) => {
+                self.mode = m;
+                self.message = format!("Modo {m:?}");
+                if m == Mode::Full {
+                    self.command(Command::Rebuild);
+                }
+            }
+            Command::Rebuild | Command::Reload => {
+                let rebuild = matches!(c, Command::Rebuild);
+                if let Some(root) = self.root.clone() {
+                    self.start(Job::Open(root, rebuild));
+                }
+            }
+            Command::Compact => self.start(Job::Compact),
+            Command::Verify(recursive) => {
+                if let Some(s) = &self.session {
+                    let path = match &self.browser.focus {
+                        Some(Target::Node(id))
+                            if s.index.nodes()[*id as usize].kind == EntryKind::Directory =>
+                        {
+                            s.index.relative_path(*id)
+                        }
+                        Some(Target::Node(id)) => s
+                            .index
+                            .relative_path(*id)
+                            .parent()
+                            .unwrap_or_else(|| std::path::Path::new(""))
+                            .to_owned(),
+                        _ => self.browser.location.path.clone(),
+                    };
+                    self.start(Job::Update(path, recursive));
+                }
+            }
+        }
+    }
+    fn action(&mut self, a: Action) {
+        if let Some(modal) = &mut self.modal {
+            match (modal, a) {
+                (Modal::Menu(_, items, i), Action::Up) => *i = (*i + items.len() - 1) % items.len(),
+                (Modal::Menu(_, items, i), Action::Down) => *i = (*i + 1) % items.len(),
+                (Modal::Menu(_, items, i), Action::A) => {
+                    let command = items[*i].1.clone();
+                    self.modal = None;
+                    self.command(command);
+                }
+                (Modal::Info(lines, offset), Action::Down) => {
+                    *offset = (*offset + 1).min(lines.len().saturating_sub(1))
+                }
+                (Modal::Info(_, offset), Action::Up) => *offset = offset.saturating_sub(1),
+                (_, Action::B | Action::Start) => self.modal = None,
+                _ => {}
+            }
+            return;
+        }
+        match a {
+            Action::Start => self.menu(),
+            Action::Y => self.context(),
+            Action::A => self.open(),
+            Action::B => {
+                if let Some(w) = &self.worker {
+                    w.cancel();
+                    self.message = "Cancelando".into();
+                } else if self.browser.tab == Tab::Units {
+                    self.browser.tab = Tab::Map;
+                    self.dirty = true;
+                } else {
+                    let was_real = self.browser.location.groups.is_empty();
+                    if self.browser.back() {
+                        self.row = 0;
+                        self.dirty = true;
+                        if self.mode == Mode::Smart
+                            && was_real
+                            && self.browser.location.groups.is_empty()
+                            && self.session.is_some()
+                        {
+                            self.rebuild_scene();
+                            if self.browser.tab == Tab::List {
+                                self.refresh_rows(frame(self.width, self.height));
+                            }
+                            self.start(Job::Update(self.browser.location.path.clone(), false));
+                        }
+                    } else {
+                        self.menu();
+                    }
+                }
+            }
+            Action::L1 => self.switch_tab(false),
+
+            Action::R1 => self.switch_tab(true),
+            Action::L2 | Action::R2 => {
+                self.browser.depth = if matches!(a, Action::L2) {
+                    self.browser.depth.saturating_sub(1).max(1)
+                } else {
+                    (self.browser.depth + 1).min(MAX_DEPTH)
+                };
+                self.dirty = true;
+            }
+            Action::X => self.mark(),
+            Action::Select => {
+                self.browser.multiple = !self.browser.multiple;
+                if !self.browser.multiple && self.browser.marks.len() > 1 {
+                    let keep = self.browser.marks.iter().min().cloned();
+                    self.browser.marks.clear();
+                    if let Some(p) = keep {
+                        self.browser.marks.insert(p);
+                    }
+                    self.sync_marks();
+                }
+                self.message = if self.browser.multiple {
+                    "Selección múltiple"
+                } else {
+                    "Selección individual"
+                }
+                .into();
+            }
+            Action::Up | Action::Down | Action::Left | Action::Right => {
+                if self.browser.tab == Tab::Units {
+                    if !self.roots.is_empty() {
+                        self.unit = if matches!(a, Action::Up | Action::Left) {
+                            self.unit.saturating_sub(1)
+                        } else {
+                            (self.unit + 1).min(self.roots.len() - 1)
+                        };
+                    }
+                } else if self.session.is_some() && self.browser.tab == Tab::List {
+                    if !self.list.is_empty() {
+                        self.row = if matches!(a, Action::Up | Action::Left) {
+                            self.row.saturating_sub(1)
+                        } else {
+                            (self.row + 1).min(self.list.len() - 1)
+                        };
+                        self.browser.focus = Some(Target::Node(self.list[self.row]));
+                        self.refresh_details();
+                    }
+                } else if self.session.is_some() {
+                    let blocks = &self.scene.blocks;
+                    let current = blocks
+                        .iter()
+                        .position(|v| Some(&v.block.target) == self.browser.focus.as_ref())
+                        .unwrap_or(0);
+                    let dir = match a {
+                        Action::Up => Direction::Up,
+                        Action::Down => Direction::Down,
+                        Action::Left => Direction::Left,
+                        _ => Direction::Right,
+                    };
+                    let next = map_neighbor(blocks, current, dir);
+                    if let Some(i) = next {
+                        self.browser.focus = Some(blocks[i].block.target.clone());
+                        self.refresh_details();
+                    }
+                }
+            }
+        }
+    }
+    fn resize(&mut self, w: u32, h: u32) {
+        if self.width != w || self.height != h {
+            self.width = w;
+            self.height = h;
+            self.dirty = true;
+        }
+    }
+}
+
+impl App {
+    fn refresh_rows(&mut self, f: Frame) {
+        let Some(s) = &self.session else {
+            return;
+        };
+        let row_h = u32::from(f.font) + 8;
+        let visible = (f.map.h / row_h).max(1) as usize;
+        let start = self
+            .row
+            .saturating_sub(visible / 2)
+            .min(self.list.len().saturating_sub(visible));
+        self.scene.rows = self
+            .list
+            .iter()
+            .skip(start)
+            .take(visible)
+            .map(|&id| {
+                let n = &s.index.nodes()[id as usize];
+                Row {
+                    id,
+                    label: n.name.to_string_lossy().into_owned(),
+                    kind: n.kind,
+                    size: n.logical,
+                    marked: self.browser.marks.contains(&s.index.relative_path(id)),
+                }
+            })
+            .collect();
+        self.scene.total_rows = self.list.len();
+    }
+    fn draw(&self, c: &mut Canvas<Window>, t: &mut Text<'_>) -> Result<(), String> {
+        let f = frame(self.width, self.height);
+        c.set_draw_color(BG);
+        c.clear();
+        fill(c, f.header, PANEL)?;
+        fill(c, f.tabs, PANEL)?;
+        fill(c, f.detail, PANEL)?;
+        fill(c, f.footer, PANEL)?;
+        let active = self
+            .root
+            .as_ref()
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or(p.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| "Sin unidad".into());
+        t.draw(
+            c,
+            "RetroTree",
+            rect(6, 0, 80, f.header.h),
+            f.font + 1,
+            ACCENT,
+        )?;
+        let active = if self.width >= 500 {
+            self.capacity
+                .map(|(total, free)| {
+                    format!(
+                        "{active} · {} usados / {} libres",
+                        format_size(total.saturating_sub(free).into()),
+                        format_size(free.into())
+                    )
+                })
+                .unwrap_or(active)
+        } else {
+            active
+        };
+        t.draw(
+            c,
+            &active,
+            rect(90, 0, self.width.saturating_sub(96), f.header.h),
+            f.font,
+            MUTED,
+        )?;
+        for (i, (tab, label)) in [
+            (Tab::Map, "Mapa"),
+            (Tab::List, "Lista"),
+            (Tab::Units, "Unidades"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = self.width / 3;
+            let r = rect((i as u32 * w) as i32, f.tabs.y, w, f.tabs.h);
+            if *tab == self.browser.tab {
+                fill(c, r, Color::RGB(39, 55, 72))?;
+                fill(c, rect(r.x, r.y + r.h as i32 - 2, r.w, 2), ACCENT)?;
+            }
+            t.draw(
+                c,
+                label,
+                rect(r.x + 6, r.y, r.w.saturating_sub(12), r.h),
+                f.font,
+                if *tab == self.browser.tab {
+                    WHITE
+                } else {
+                    MUTED
+                },
+            )?;
+        }
+        let path = self
+            .root
+            .as_ref()
+            .map(|p| {
+                format!(
+                    "{}/{}",
+                    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy(),
+                    self.browser.location.path.display()
+                )
+            })
+            .unwrap_or_default();
+        let status = if self.worker.is_some() {
+            " · trabajando"
+        } else {
+            match self.session.as_ref().map(|s| s.origin) {
+                Some(retrotree::filesystem::cache::Origin::Cache) => {
+                    " · caché, posible desactualización"
+                }
+                Some(retrotree::filesystem::cache::Origin::Scan) => " · escaneo",
+                None => "",
+            }
+        };
+        t.draw(
+            c,
+            &format!("{path} · nivel {}{}", self.browser.depth, status),
+            f.path,
+            f.font,
+            MUTED,
+        )?;
+        if let Some((total, free)) = self.capacity
+            && total > 0
+        {
+            let used = total.saturating_sub(free);
+            let width = (u128::from(used) * u128::from(f.path.w) / u128::from(total)) as u32;
+            fill(
+                c,
+                rect(0, f.path.y + f.path.h as i32 - 2, f.path.w, 2),
+                Color::RGB(47, 57, 70),
+            )?;
+            fill(c, rect(0, f.path.y + f.path.h as i32 - 2, width, 2), ACCENT)?;
+        }
+        match self.browser.tab {
+            Tab::Map => {
+                for v in &self.scene.blocks {
+                    let r = v.block.rect;
+                    let other = matches!(v.block.target, Target::Other(_));
+                    fill(
+                        c,
+                        r,
+                        if other {
+                            Color::RGB(65, 70, 80)
+                        } else {
+                            palette(v.block.color_root, v.block.level)
+                        },
+                    )?;
+                    outline(c, r, Color::RGB(20, 27, 36))?;
+                    if r.w >= u32::from(f.font) * 4 && r.h >= u32::from(f.font) + 3 {
+                        let tag = if other { "[+]" } else { glyph(v.kind) };
+                        let flag = if v.marked {
+                            " *"
+                        } else if !v.complete && !other {
+                            " !"
+                        } else {
+                            ""
+                        };
+                        let label = format!("{tag} {}{flag}", v.label);
+                        t.draw(
+                            c,
+                            &label,
+                            rect(
+                                r.x + 4,
+                                r.y + 1,
+                                r.w.saturating_sub(8),
+                                u32::from(f.font) + 2,
+                            ),
+                            f.font,
+                            WHITE,
+                        )?;
+                    }
+                    if v.marked {
+                        outline(c, r, WARN)?;
+                    }
+                }
+                if let Some(v) = self
+                    .scene
+                    .blocks
+                    .iter()
+                    .find(|v| Some(&v.block.target) == self.browser.focus.as_ref())
+                {
+                    outline(c, v.block.rect, Color::RGB(255, 255, 255))?;
+                    outline(c, v.block.rect.inset(1), ACCENT)?;
+                }
+                if self.scene.blocks.is_empty() {
+                    t.draw(
+                        c,
+                        "Sin bloques visibles. Consulte Lista.",
+                        f.map,
+                        f.font,
+                        MUTED,
+                    )?;
+                }
+            }
+            Tab::List => {
+                let rh = u32::from(f.font) + 8;
+                for (i, row) in self.scene.rows.iter().enumerate() {
+                    let r = rect(f.map.x, f.map.y + (i as u32 * rh) as i32, f.map.w, rh);
+                    if Some(&Target::Node(row.id)) == self.browser.focus.as_ref() {
+                        fill(c, r, Color::RGB(39, 55, 72))?;
+                        outline(c, r, ACCENT)?;
+                    }
+                    let mark = if row.marked { "* " } else { "" };
+                    let size = format_size(row.size.into());
+                    let sw = (u32::from(f.font) * 7).min(r.w / 3);
+                    t.draw(
+                        c,
+                        &format!("{mark}{} {}", glyph(row.kind), row.label),
+                        rect(r.x + 4, r.y, r.w.saturating_sub(sw + 8), rh),
+                        f.font,
+                        WHITE,
+                    )?;
+                    t.draw(
+                        c,
+                        &size,
+                        rect(r.x + r.w as i32 - sw as i32, r.y, sw, rh),
+                        f.font,
+                        MUTED,
+                    )?;
+                }
+                if self.scene.total_rows == 0 {
+                    t.draw(c, "Lista vacía", f.map, f.font, MUTED)?;
+                }
+            }
+            Tab::Units => {
+                let rh = u32::from(f.font) + 12;
+                for (i, root) in self.roots.iter().enumerate() {
+                    let r = rect(f.map.x, f.map.y + (i as u32 * rh) as i32, f.map.w, rh);
+                    if i == self.unit {
+                        fill(c, r, PANEL)?;
+                        outline(c, r, ACCENT)?;
+                    }
+                    t.draw(c, &format!("[D] {}", root.display()), r, f.font, WHITE)?;
+                }
+                if self.roots.is_empty() {
+                    t.draw(c, "Sin raíces verificadas", f.map, f.font, MUTED)?;
+                }
+            }
+        }
+        for (i, s) in self
+            .scene
+            .details
+            .iter()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .enumerate()
+        {
+            t.draw(
+                c,
+                s,
+                line(f.detail, i as u32),
+                f.font,
+                if i == 0 { WHITE } else { MUTED },
+            )?;
+        }
+        let footer = if let Some(w) = &self.worker {
+            let p = w.progress.lock().unwrap_or_else(|e| e.into_inner());
+            format!(
+                "B Cancelar · {} entradas · {} ms",
+                p.entries,
+                self.started.elapsed().as_millis()
+            )
+        } else if let Some(error) = &self.notice {
+            format!("Error: {error} · Start: estado")
+        } else {
+            format!(
+                "A Abrir B Atrás X Marca Y Menú · {} ({})",
+                self.browser.marks.len(),
+                format_size(self.marked_bytes)
+            )
+        };
+        let fh = f.footer.h / 2;
+        t.draw(
+            c,
+            &footer,
+            rect(5, f.footer.y, self.width.saturating_sub(10), fh),
+            f.font,
+            ACCENT,
+        )?;
+        t.draw(
+            c,
+            if self.browser.multiple {
+                "L1/R1 pestaña · L2/R2 nivel · Select múltiple"
+            } else {
+                "L1/R1 pestaña · L2/R2 nivel · Start · Select"
+            },
+            rect(5, f.footer.y + fh as i32, self.width.saturating_sub(10), fh),
+            f.font,
+            MUTED,
+        )?;
+        if let Some(modal) = &self.modal {
+            let (title, lines, selected) = match modal {
+                Modal::Menu(title, items, i) => (
+                    title.as_str(),
+                    items.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+                    Some(*i),
+                ),
+                Modal::Info(lines, offset) => (
+                    "Información",
+                    lines.iter().skip(*offset).map(String::as_str).collect(),
+                    None,
+                ),
+            };
+            let rh = u32::from(f.font) + 8;
+            let count = lines
+                .len()
+                .min((self.height.saturating_sub(30) / rh).max(1) as usize);
+            let start = selected
+                .unwrap_or(0)
+                .saturating_sub(count / 2)
+                .min(lines.len().saturating_sub(count));
+            let w = (self.width * 9 / 10).max(1);
+            let h = (count as u32 + 1) * rh + 8;
+            let boxr = rect(
+                ((self.width - w) / 2) as i32,
+                (self.height.saturating_sub(h) / 2) as i32,
+                w,
+                h,
+            );
+            fill(c, boxr, PANEL)?;
+            outline(c, boxr, ACCENT)?;
+            t.draw(
+                c,
+                title,
+                rect(boxr.x + 6, boxr.y + 2, w.saturating_sub(12), rh),
+                f.font,
+                ACCENT,
+            )?;
+            for (j, s) in lines.iter().skip(start).take(count).enumerate() {
+                let r = rect(
+                    boxr.x + 4,
+                    boxr.y + 4 + ((j + 1) as u32 * rh) as i32,
+                    w.saturating_sub(8),
+                    rh,
+                );
+                if selected == Some(start + j) {
+                    fill(c, r, Color::RGB(39, 55, 72))?;
+                    outline(c, r, ACCENT)?;
+                }
+                t.draw(c, s, r, f.font, WHITE)?;
+            }
+        }
+        Ok(())
+    }
+}
+fn key(k: Keycode) -> Option<Action> {
+    Some(match k {
+        Keycode::Up => Action::Up,
+        Keycode::Down => Action::Down,
+        Keycode::Left => Action::Left,
+        Keycode::Right => Action::Right,
+        Keycode::Return | Keycode::Space => Action::A,
+        Keycode::Escape | Keycode::Backspace => Action::B,
+        Keycode::X => Action::X,
+        Keycode::Y => Action::Y,
+        Keycode::Q => Action::L1,
+        Keycode::E => Action::R1,
+        Keycode::LeftBracket => Action::L2,
+        Keycode::RightBracket => Action::R2,
+        Keycode::F1 => Action::Start,
+        Keycode::Tab => Action::Select,
+        _ => return None,
+    })
+}
+fn button(b: Button) -> Option<Action> {
+    Some(match b {
+        Button::DPadUp => Action::Up,
+        Button::DPadDown => Action::Down,
+        Button::DPadLeft => Action::Left,
+        Button::DPadRight => Action::Right,
+        Button::A => Action::A,
+        Button::B => Action::B,
+        Button::X => Action::X,
+        Button::Y => Action::Y,
+        Button::LeftShoulder => Action::L1,
+        Button::RightShoulder => Action::R1,
+        Button::Start => Action::Start,
+        Button::Back => Action::Select,
+        _ => return None,
+    })
+}
+pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(), String> {
+    let sdl = sdl2::init()?;
+    let video = sdl.video()?;
+    let controllers = sdl.game_controller()?;
+    let joysticks = sdl.joystick()?;
+    let mut raw: Vec<_> = (0..joysticks.num_joysticks()?)
+        .filter(|&i| !controllers.is_game_controller(i))
+        .filter_map(|i| joysticks.open(i).ok())
+        .collect();
+    let raw_buttons = raw_mapping();
+    let mut opened_controllers: Vec<_> = (0..controllers.num_joysticks()?)
+        .filter_map(|i| controllers.open(i).ok())
+        .collect();
+    let window = video
+        .window("RetroTree", 640, 480)
+        .position_centered()
+        .resizable()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
+    let creator = canvas.texture_creator();
+    let mut text = Text::new(&creator)?;
+    let mut events = sdl.event_pump()?;
+    let mut app = App::new(root, dir, 640, 480);
+    let fps = std::env::var("RETROTREE_FPS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(10, 120);
+    let interval = Duration::from_micros(1_000_000 / fps);
+    let mut redraw = true;
+    let mut triggers = TriggerEdges::default();
+    let mut smoke_step = 0usize;
+    let mut smoke_exercised = false;
+    let mut sample = Vec::new();
+    let mut periods = Vec::<f64>::new();
+    let mut last_frame: Option<Instant> = None;
+    let mut captures = Vec::new();
+    let capture_dir = std::env::var_os("RETROTREE_CAPTURE_DIR").map(PathBuf::from);
+    let resolutions = [(320, 240), (640, 480), (720, 720), (800, 480)];
+    while app.running {
+        app.poll();
+        let mut got = false;
+        for event in events.poll_iter() {
+            got = true;
+            match event {
+                Event::Quit { .. } => app.request_exit(),
+                Event::Window {
+                    win_event: WindowEvent::SizeChanged(w, h) | WindowEvent::Resized(w, h),
+                    ..
+                } => {
+                    app.resize(w.max(1) as u32, h.max(1) as u32);
+                }
+                Event::KeyDown {
+                    keycode: Some(k),
+                    repeat: false,
+                    ..
+                } => {
+                    if let Some(a) = key(k) {
+                        app.action(a);
+                    }
+                }
+                Event::ControllerButtonDown { button: b, .. } => {
+                    if let Some(a) = button(b) {
+                        app.action(a);
+                    }
+                }
+                Event::ControllerDeviceAdded { which, .. } => {
+                    if let Ok(c) = controllers.open(which) {
+                        opened_controllers.push(c);
+                    }
+                }
+                Event::JoyDeviceAdded { which, .. } if !controllers.is_game_controller(which) => {
+                    if let Ok(j) = joysticks.open(which) {
+                        raw.push(j);
+                    }
+                }
+                Event::JoyDeviceRemoved { which, .. } => raw.retain(|j| j.instance_id() != which),
+                Event::ControllerDeviceRemoved { which, .. } => {
+                    triggers.remove(which);
+                    opened_controllers.retain(|c| c.instance_id() != which)
+                }
+                Event::JoyHatMotion { which, state, .. }
+                    if raw.iter().any(|j| j.instance_id() == which) =>
+                {
+                    use sdl2::joystick::HatState;
+                    let a = match state {
+                        HatState::Up | HatState::LeftUp | HatState::RightUp => Some(Action::Up),
+                        HatState::Down | HatState::LeftDown | HatState::RightDown => {
+                            Some(Action::Down)
+                        }
+                        HatState::Left => Some(Action::Left),
+                        HatState::Right => Some(Action::Right),
+                        _ => None,
+                    };
+                    if let Some(a) = a {
+                        app.action(a);
+                    }
+                }
+                Event::JoyButtonDown {
+                    which, button_idx, ..
+                } if raw.iter().any(|j| j.instance_id() == which) => {
+                    if let Some(Some(a)) = raw_buttons.get(button_idx as usize) {
+                        app.action(*a);
+                    }
+                }
+                Event::ControllerAxisMotion {
+                    which, axis, value, ..
+                } if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) => {
+                    let i = usize::from(axis == Axis::TriggerRight);
+                    if triggers.press(which, i, value) {
+                        app.action(if i == 0 { Action::L2 } else { Action::R2 });
+                    }
+                }
+                _ => {}
+            }
+        }
+        redraw |= got || app.dirty || app.worker.is_some();
+        // A completed worker may have published a new index without an SDL event.
+        if app.dirty && app.session.is_some() {
+            app.rebuild_scene();
+            if app.browser.tab == Tab::List {
+                app.refresh_rows(frame(app.width, app.height));
+            }
+            redraw = true;
+        }
+        if got && app.browser.tab == Tab::List {
+            app.refresh_rows(frame(app.width, app.height));
+        }
+        if smoke && app.session.is_some() && app.worker.is_none() && !smoke_exercised {
+            app.action(Action::R2);
+            app.action(Action::L2);
+            app.action(Action::Select);
+            app.action(Action::X);
+            app.action(Action::X);
+            app.action(Action::Select);
+            app.action(Action::Y);
+            app.action(Action::B);
+            app.action(Action::Start);
+            app.action(Action::B);
+            app.command(Command::Verify(false));
+            app.action(Action::B);
+            smoke_exercised = true;
+        }
+        if smoke
+            && app.session.is_some()
+            && app.worker.is_none()
+            && smoke_exercised
+            && smoke_step == 0
+        {
+            canvas
+                .window_mut()
+                .set_size(resolutions[0].0, resolutions[0].1)
+                .map_err(|e| e.to_string())?;
+            app.resize(resolutions[0].0, resolutions[0].1);
+            smoke_step = 1;
+            redraw = true;
+        }
+        let start = Instant::now();
+        if redraw {
+            app.draw(&mut canvas, &mut text)?;
+            redraw = false;
+            if smoke && smoke_step > 0 {
+                if let Some(prev) = last_frame.replace(start) {
+                    periods.push(start.duration_since(prev).as_secs_f64() * 1000.0);
+                }
+                sample.push(start.elapsed().as_secs_f64() * 1000.0);
+                if sample.len() == 30 {
+                    let (w, h) = resolutions[smoke_step - 1];
+                    let mean = sample.iter().sum::<f64>() / sample.len() as f64;
+                    let period = periods.iter().sum::<f64>() / periods.len().max(1) as f64;
+                    println!(
+                        "UI_FRAME {w}x{h} frames={} mean_ms={mean:.3} fps={:.1} blocks={} period_ms={period:.3} actual_fps={:.1}",
+                        sample.len(),
+                        1000.0 / mean.max(0.001),
+                        app.scene.blocks.len(),
+                        1000.0 / period.max(0.001)
+                    );
+                    if capture_dir.is_some() {
+                        let (cw, ch) = canvas.output_size()?;
+                        let pixels =
+                            canvas.read_pixels(None, sdl2::pixels::PixelFormatEnum::RGB24)?;
+                        captures.push((format!("map-{w}x{h}"), cw, ch, pixels));
+                    }
+                    canvas.present();
+                    sample.clear();
+                    periods.clear();
+                    last_frame = None;
+                    if smoke_step == resolutions.len() {
+                        app.action(Action::R1);
+                        app.rebuild_scene();
+                        app.refresh_rows(frame(app.width, app.height));
+                        app.draw(&mut canvas, &mut text)?;
+                        if capture_dir.is_some() {
+                            let (cw, ch) = canvas.output_size()?;
+                            captures.push((
+                                "list".into(),
+                                cw,
+                                ch,
+                                canvas.read_pixels(None, sdl2::pixels::PixelFormatEnum::RGB24)?,
+                            ));
+                        }
+                        app.action(Action::R1);
+                        app.draw(&mut canvas, &mut text)?;
+                        if capture_dir.is_some() {
+                            let (cw, ch) = canvas.output_size()?;
+                            captures.push((
+                                "units".into(),
+                                cw,
+                                ch,
+                                canvas.read_pixels(None, sdl2::pixels::PixelFormatEnum::RGB24)?,
+                            ));
+                        }
+                        canvas.present();
+                        app.running = false;
+                    } else {
+                        let (w, h) = resolutions[smoke_step];
+                        canvas
+                            .window_mut()
+                            .set_size(w, h)
+                            .map_err(|e| e.to_string())?;
+                        app.resize(w, h);
+                        smoke_step += 1;
+                        redraw = true;
+                    }
+                } else {
+                    redraw = true;
+                    canvas.present();
+                }
+            } else {
+                canvas.present();
+            }
+        }
+        if smoke && app.worker.is_none() && app.session.is_none() {
+            return Err(format!("UI smoke: {}", app.message));
+        }
+        if app.worker.is_some() || smoke {
+            let elapsed = start.elapsed();
+            if elapsed < interval {
+                std::thread::sleep(interval - elapsed);
+            }
+        } else if !redraw {
+            // Wait without continuously rendering a static screen.
+            if let Some(event) = events.wait_event_timeout(100) {
+                // Requeue so the normal event handling path receives it.
+                let _ = sdl.event()?.push_event(event);
+            }
+        }
+    }
+    if smoke && let Some((resident, peak)) = process_memory() {
+        println!("UI_MEMORY resident_bytes={resident} peak_bytes={peak}");
+    }
+    if let Some(dir) = capture_dir
+        && !captures.is_empty()
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for (name, w, h, pixels) in captures {
+            let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
+            data.extend(pixels);
+            std::fs::write(dir.join(format!("{name}.ppm")), data).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+fn date(seconds: Option<u64>) -> String {
+    let Some(seconds) = seconds else {
+        return "desconocido".into();
+    };
+    let z = (seconds / 86400).min(3_000_000) as i64 + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        seconds / 3600 % 24,
+        seconds / 60 % 60
+    )
+}
+
+#[cfg(windows)]
+fn process_memory() -> Option<(usize, usize)> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let mut m = PROCESS_MEMORY_COUNTERS::default();
+    // The pseudo-handle and output structure refer to this process.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut m,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    (ok != 0).then_some((m.WorkingSetSize, m.PeakWorkingSetSize))
+}
+#[cfg(target_os = "linux")]
+fn process_memory() -> Option<(usize, usize)> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let read = |key| {
+        s.lines()
+            .find_map(|l| l.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<usize>()
+            .ok()
+            .map(|n| n * 1024)
+    };
+    Some((read("VmRSS:")?, read("VmHWM:")?))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn process_memory() -> Option<(usize, usize)> {
+    None
+}
+
+/// Move between siblings spatially. Down enters a visible container, and up
+/// returns to it when no sibling lies above. Horizontal wrap reaches every sibling.
+fn map_neighbor(blocks: &[Visual], current: usize, dir: Direction) -> Option<usize> {
+    let here = &blocks.get(current)?.block;
+    if matches!(dir, Direction::Down)
+        && let Some(i) = blocks.iter().position(|v| v.block.parent == Some(current))
+    {
+        return Some(i);
+    }
+    let siblings: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.block.parent == here.parent)
+        .map(|(i, v)| (i, v.block.rect))
+        .collect();
+    let pos = siblings.iter().position(|(i, _)| *i == current)?;
+    if let Some(i) = treemap::neighbor_rects(siblings.iter().map(|(_, r)| *r), pos, dir) {
+        return Some(siblings[i].0);
+    }
+    if matches!(dir, Direction::Up)
+        && let Some(parent) = here.parent
+    {
+        return Some(parent);
+    }
+    if siblings.len() > 1 {
+        let next = if matches!(dir, Direction::Up | Direction::Left) {
+            (pos + siblings.len() - 1) % siblings.len()
+        } else {
+            (pos + 1) % siblings.len()
+        };
+        Some(siblings[next].0)
+    } else {
+        here.parent
+    }
+}
+
+#[derive(Default)]
+struct TriggerEdges(std::collections::HashMap<u32, [bool; 2]>);
+
+impl TriggerEdges {
+    fn press(&mut self, device: u32, trigger: usize, value: i16) -> bool {
+        let down = &mut self.0.entry(device).or_default()[trigger];
+        if value <= 12_000 {
+            *down = false;
+        } else if value >= 16_000 && !*down {
+            *down = true;
+            return true;
+        }
+        false
+    }
+
+    fn remove(&mut self, device: u32) {
+        self.0.remove(&device);
+    }
+}
+
+fn raw_mapping() -> Vec<Option<Action>> {
+    std::env::var("RETROTREE_JOY_BUTTONS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "a" => Some(Action::A),
+            "b" => Some(Action::B),
+            "x" => Some(Action::X),
+            "y" => Some(Action::Y),
+            "l1" => Some(Action::L1),
+            "r1" => Some(Action::R1),
+            "l2" => Some(Action::L2),
+            "r2" => Some(Action::R2),
+            "start" => Some(Action::Start),
+            "select" => Some(Action::Select),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trigger_edges_are_hysteretic_and_per_device() {
+        let mut edges = TriggerEdges::default();
+        assert!(!edges.press(1, 0, 15_999));
+        assert!(edges.press(1, 0, 16_000));
+        assert!(!edges.press(1, 0, 15_000));
+        assert!(!edges.press(1, 0, 16_000));
+        assert!(edges.press(2, 0, 20_000));
+        assert!(edges.press(1, 1, 20_000));
+        assert!(!edges.press(1, 0, 12_000));
+        assert!(edges.press(1, 0, 16_000));
+        edges.remove(1);
+        assert!(edges.press(1, 0, 16_000));
+    }
+    #[test]
+    fn index_update_rebuilds_active_scene() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                if self.0.parent() == Some(std::env::temp_dir().as_path())
+                    && self
+                        .0
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("retrotree-ui-test-"))
+                {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture_path =
+            std::env::temp_dir().join(format!("retrotree-ui-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&fixture_path).unwrap();
+        let fixture = Fixture(fixture_path);
+        let root = fixture.0.join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("before.rom"), b"a").unwrap();
+        let mut app = App::new(Some(root.clone()), Some(fixture.0.join("cache")), 640, 480);
+        let wait = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.worker.is_some() && Instant::now() < deadline {
+                app.poll();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.worker.is_none(), "worker timeout");
+            assert!(app.session.is_some(), "{}", app.message);
+            app.rebuild_scene();
+        };
+        wait(&mut app);
+        let generation = app.generation;
+        std::fs::write(root.join("after.rom"), b"abc").unwrap();
+        app.browser.focus = None;
+        app.command(Command::Verify(false));
+        wait(&mut app);
+        assert!(app.generation > generation);
+        assert!(
+            app.session
+                .as_ref()
+                .unwrap()
+                .index
+                .find(std::path::Path::new("after.rom"))
+                .is_some()
+        );
+        assert_eq!(app.map_key.as_ref().map(|k| k.0), Some(app.generation));
+        drop(app);
+    }
+    #[test]
+    fn hierarchy_focus_and_keyboard_controls() {
+        let mk = |id, parent: Option<usize>, x, y, w, h| Visual {
+            block: Block {
+                target: Target::Node(id),
+                rect: rect(x, y, w, h),
+                level: u8::from(parent.is_some()),
+                color_root: 0,
+                parent,
+            },
+            label: String::new(),
+            kind: EntryKind::Directory,
+            marked: false,
+            complete: true,
+        };
+        let blocks = vec![
+            mk(1, None, 0, 0, 100, 100),
+            mk(2, Some(0), 5, 20, 40, 70),
+            mk(3, Some(0), 50, 20, 40, 70),
+            mk(4, None, 110, 0, 100, 100),
+        ];
+        assert_eq!(map_neighbor(&blocks, 0, Direction::Down), Some(1));
+        assert_eq!(map_neighbor(&blocks, 1, Direction::Right), Some(2));
+        assert_eq!(map_neighbor(&blocks, 1, Direction::Up), Some(0));
+        assert_eq!(key(Keycode::LeftBracket), Some(Action::L2));
+        assert_eq!(key(Keycode::RightBracket), Some(Action::R2));
+        assert_eq!(key(Keycode::Tab), Some(Action::Select));
+    }
+    #[test]
+    fn frames_fit_supported_resolutions() {
+        for (w, h) in [(320, 240), (640, 480), (720, 720), (800, 480)] {
+            let f = frame(w, h);
+            assert!(f.map.w > 0 && f.map.h > 0);
+            assert!(f.map.y + f.map.h as i32 <= f.detail.y);
+            assert!(f.detail.y + f.detail.h as i32 <= f.footer.y);
+            assert!(f.footer.y + f.footer.h as i32 <= h as i32);
+        }
+    }
+}
