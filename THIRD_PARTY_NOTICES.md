@@ -5,6 +5,7 @@ RetroTree is licensed GPL-3.0-or-later. Third-party components retain their lice
 ## Distributed assets
 
 - DejaVu Sans 2.37 is in `assets/DejaVuSans.ttf`. The Bitstream Vera and Arev notices and redistribution terms are in `assets/DejaVu-LICENSE.txt`. See the [DejaVu release](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37).
+- Material Symbols Rounded by Google is licensed under Apache-2.0. Original SVGs and the license are in `assets/material-symbols/`, from [revision 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web). The embedded alpha atlas is rasterized from those SVGs.
 
 ## Rust and SDL
 
