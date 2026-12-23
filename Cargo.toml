@@ -2,6 +2,7 @@
 name = "retrotree"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 sdl2 = { version = "=0.38.0", features = ["bundled", "static-link"] }
