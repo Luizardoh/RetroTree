@@ -195,3 +195,10 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La revisión de patrones del historial y los archivos de trabajo no encontró claves ni rutas personales. El historial contiene una identidad de correo GitHub noreply. Las capturas no contienen metadatos PNG adicionales. La revisión automática tiene límites y no sustituye una revisión humana antes de publicar.
 - El ejecutable ARM64 y su informe ELF todavía no se han generado. El flujo requiere que el usuario autorice la publicación y lo ejecute en GitHub. No se ha validado la compilación Linux, el mando físico, Wayland, exFAT ni el rendimiento en la XF40H. La estabilidad de identidad exFAT entre reinicios sigue pendiente.
 - Instrucciones y lista de validación en docs/ROCKNIX.md. No se implementó fase 5 ni ninguna operación destructiva.
+
+### Corrección de CI ARM64
+
+- El benchmark devuelve las tres métricas de memoria desde el `match`. Se conservan el orden de las lecturas y los escenarios.
+- Clippy puede incorporar nuevos avisos o ampliar su detección entre versiones. El fallo reportado corresponde a `needless_late_init`. Se fija Rust 1.97.1, la versión local comprobada, para desarrollo y CI. Las actualizaciones se validarán explícitamente.
+- Checkout v6.0.3 y upload-artifact v6.0.0 utilizan Node 24. Ambos quedan fijados por SHA.
+- En Windows se ejecutaron fmt, Clippy con advertencias como errores, 49 pruebas y build release. La ejecución ARM64 posterior al cambio sigue pendiente.

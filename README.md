@@ -8,7 +8,7 @@ Windows development builds use bundled, statically linked SDL2. Experimental Lin
 
 ## Build
 
-Install a stable Rust toolchain. On Windows, install the C++ build tools and CMake. On Linux, install the SDL2 development package and pkg-config.
+Rust 1.97.1 is pinned in `rust-toolchain.toml` for local development and CI. Rustup can install it with the listed components. On Windows, install the C++ build tools and CMake. On Linux, install the SDL2 development package and pkg-config.
 
 ```sh
 cargo build --locked --release
