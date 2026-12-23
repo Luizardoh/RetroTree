@@ -71,3 +71,13 @@ Start muestra estado, modos, carga, reconstrucción, compactación, cancelación
 Teclado de prueba: flechas, Enter/Espacio, Escape/Retroceso, X/Y, Q/E, corchetes, F1 y Tab. Los mandos con perfil SDL usan botones normalizados y gatillos digitales. Para un mando sin perfil, la cruceta tipo hat funciona y `RETROTREE_JOY_BUTTONS` permite asociar índices de botón desde cero, separados por comas, usando `a,b,x,y,l1,r1,l2,r2,start,select` o una entrada vacía para omitir. La asignación física sigue pendiente de prueba.
 
 `RETROTREE_FPS` limita la frecuencia durante actividad entre 10 y 120, con 60 por defecto. En reposo se esperan eventos. Las cuatro resoluciones probadas y capturas reales se documentan en benchmarks/phase4-windows.md. La validación visual física permanece pendiente.
+
+## Fase 4.1 — legibilidad y almacenamiento
+
+- Material Symbols Rounded rellenos se integran desde un atlas alfa versionado. DejaVu Sans y fontdue siguen dibujando texto. El atlas se tiñe en SDL2 y se crea una sola vez. La regeneración está documentada en docs/ICON_ATLAS.md.
+- El menú Start permite elegir tamaño lógico, físico o diferencia absoluta. El tamaño físico se elige inicialmente cuando el índice está completo y dispone de asignación para todos sus elementos contados. Si falta esa información se usa el lógico y las métricas físicas se rechazan.
+- Mapa, porcentajes y orden por tamaño de Lista usan la misma métrica. La diferencia de una carpeta suma las diferencias absolutas por archivo, evitando que valores positivos y negativos se cancelen. El panel muestra también la diferencia con signo entre los totales físico y lógico. Una diferencia no indica necesariamente desperdicio ni identifica su causa.
+- Los enlaces duros deduplicados conservan la política del índice. No se estiman tamaños físicos desconocidos ni se mezclan métricas. Cambiar la métrica no inicia un escaneo.
+- Los iconos sustituyen los prefijos de tipo cuando hay espacio. El texto se recorta con elipsis y las rutas largas conservan su extremo. Los botones principales se dibujan con geometría SDL2 y las teclas superiores se muestran en recuadros.
+- El estado de caché indica verificación parcial. Start → Estado de índice y caché muestra fechas y antigüedad del escaneo completo y de la última verificación. Los contadores +, − y ~ indican nodos añadidos, eliminados y modificados en la última actualización.
+- Las capturas SDL de Windows y la guía de medición están en benchmarks/screenshots/phase41/ y benchmarks/phase41-windows.md. La validación visual física de estos cambios en XF40H sigue pendiente.

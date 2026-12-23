@@ -31,3 +31,7 @@ Métricas por tamaño de fixture (10k, 50k, 100k entradas, con distribución var
 - Mostrar una ventana de diagnóstico con bloques estáticos y eventos de mando/teclado, sin acceder a archivos reales.
 - Ejecutar fmt, clippy, test y smoke test; registrar resultados exactos, versiones y próximos pasos en PROGRESS.md.
 - Detenerse tras completar fase 1, presentar evidencia y esperar revisión para fase 2. Si no hay mando físico, documentar prueba pendiente, no inventar éxito.
+
+### Fase 4.1 — revisión de interfaz
+
+La validación inicial de fase 4 fue comunicada por el usuario en XF40H con AURKNIX. La fase 4.1 incorpora iconos, métricas de almacenamiento y mejoras de legibilidad. Sus cambios requieren una nueva validación física en la consola. La fase 5 permanece sin iniciar.

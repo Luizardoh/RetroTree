@@ -1152,14 +1152,13 @@ impl App {
                         fill(c, r, Color::RGB(39, 55, 72))?;
                         outline(c, r, ACCENT)?;
                     }
-                    let mark = if row.marked { "* " } else { "" };
                     let size_label = format_size(row.size.into());
                     let sw = (u32::from(f.font) * 7).min(r.w / 3);
                     let size = (u32::from(f.font) + 2).min(rh.saturating_sub(4));
                     t.icon(
                         c,
                         if row.marked {
-                            "check_box"
+                            "check"
                         } else {
                             icon_for(row.kind)
                         },
@@ -1168,7 +1167,7 @@ impl App {
                     )?;
                     t.draw(
                         c,
-                        &format!("{mark}{}", row.label),
+                        &row.label,
                         rect(
                             r.x + 8 + size as i32,
                             r.y,
@@ -1988,5 +1987,15 @@ mod tests {
             assert!(f.detail.y + f.detail.h as i32 <= f.footer.y);
             assert!(f.footer.y + f.footer.h as i32 <= h as i32);
         }
+    }
+    #[test]
+    fn long_paths_preserve_unicode_and_the_final_component() {
+        let path = "roms/colección/muchas/subcarpetas/日本語.rom";
+        let shown = short_path(path, 120, 12);
+        assert!(shown.starts_with("roms"));
+        assert!(shown.contains('…'));
+        assert!(shown.ends_with("日本語.rom"));
+        assert_eq!(difference(100, Some(72)), "-28 B");
+        assert_eq!(difference(100, None), "no disponible");
     }
 }

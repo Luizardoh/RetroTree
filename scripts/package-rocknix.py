@@ -27,6 +27,7 @@ def main():
             (Path("LICENSE"), "LICENSE"),
             (Path("THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md"),
             (Path("assets/DejaVu-LICENSE.txt"), "DejaVu-LICENSE.txt"),
+            (Path("assets/material-symbols/LICENSE-APACHE-2.0.txt"), "Material-Symbols-LICENSE-APACHE-2.0.txt"),
             (Path("packaging/rocknix/RetroTree.sh"), "RetroTree.sh"),
             (Path("packaging/rocknix/090-retrotree"), "090-retrotree"),
             (Path("docs/ROCKNIX.md"), "README-ROCKNIX.md"),

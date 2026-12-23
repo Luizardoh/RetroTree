@@ -209,3 +209,12 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Clippy puede incorporar nuevos avisos o ampliar su detección entre versiones. El fallo reportado corresponde a `needless_late_init`. Se fija Rust 1.97.1, la versión local comprobada, para desarrollo y CI. Las actualizaciones se validarán explícitamente.
 - Checkout v6.0.3 y upload-artifact v6.0.0 utilizan Node 24. Ambos quedan fijados por SHA.
 - En Windows se ejecutaron fmt, Clippy con advertencias como errores, 49 pruebas y build release. La ejecución ARM64 posterior al cambio sigue pendiente.
+
+### Fase 4.1 — entrega para revisión
+
+- El usuario comunicó una ejecución satisfactoria de la versión anterior en XF40H con AURKNIX. Se confirmó la persistencia de caché entre reinicios. El escaneo inicial superó 99 s sin duración final registrada y la detección exhaustiva de cambios externos sigue pendiente. Las mediciones de memoria y tiempos se conservan en docs/ROCKNIX.md y docs/rocknix_esp.md.
+- Se documentó la restauración del lanzador mediante 090-retrotree tras la sincronización de módulos, validada en ese firmware. El paquete incluye el script y las guías en ambos idiomas.
+- Se incorporó el atlas de Material Symbols Rounded con fuentes SVG y licencia fijadas. Tras evaluar 12, 16, 20, 24 y 32 px, el recurso integrado conserva 12 y 16 px para las dimensiones actuales. La regeneración se documenta en docs/ICON_ATLAS.md.
+- La interfaz muestra iconos y botones gráficos, recorta texto, ofrece métricas lógica, física y diferencia absoluta y mantiene los estados de caché. No se modificó el formato de caché ni el escáner.
+- Windows x64 pasó fmt, Clippy con advertencias como errores, 52 pruebas y build release con Cargo.lock. Las mediciones y capturas SDL se encuentran en benchmarks/phase41-windows.md.
+- La fase 4.1 queda pendiente de validación física en XF40H. El rendimiento y la memoria de las versiones nuevas no se han medido en la consola. No se inició fase 5.

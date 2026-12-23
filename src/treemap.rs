@@ -441,6 +441,30 @@ mod hierarchy_tests {
     use super::*;
     use crate::test_support::sample;
     #[test]
+    fn custom_metric_controls_geometry_without_changing_index() {
+        let index = sample();
+        let ids = children(&index, 0);
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 500,
+            h: 300,
+        };
+        let blocks = layout_view_by(&index, &ids, bounds, 1, false, |id| {
+            if id == ids[0] { 9 } else { 1 }
+        });
+        let first = blocks
+            .iter()
+            .find(|b| b.target == Target::Node(ids[0]))
+            .unwrap();
+        let second = blocks
+            .iter()
+            .find(|b| b.target == Target::Node(ids[1]))
+            .unwrap();
+        assert!(first.rect.area() > second.rect.area() * 8);
+        assert_eq!(children(&index, 0), ids);
+    }
+    #[test]
     fn depth_and_mixed_children_use_real_ids() {
         let index = sample();
         let ids = children(&index, 0);
