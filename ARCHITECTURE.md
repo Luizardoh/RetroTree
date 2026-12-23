@@ -122,3 +122,7 @@ Fuentes técnicas de referencia
 - [fontdue](https://docs.rs/fontdue/0.9.3/fontdue/) permite rasterizar en Rust y distribuir una fuente con la aplicación. [SDL_ttf](https://github.com/libsdl-org/SDL_ttf) ofrece integración con SDL y FreeType, con costes adicionales de compilación y distribución nativa. Se eligió fontdue, escala 16, sin sustituciones tipográficas y con hasta 512 texturas. DejaVu Sans cubre muchos alfabetos, pero no todos los caracteres Unicode. Los glifos ausentes se representan con un sustituto visual. Las rutas nativas se conservan intactas. Véase THIRD_PARTY_NOTICES.md.
 - Se mantienen Smart, Manual y Full. Smart verifica el listado inmediato de una carpeta al abrirla. Full solicita una reconstrucción explícita. Un archivo abierto en la interfaz muestra sus metadatos. No se ejecutan archivos ni se invocan aplicaciones externas.
 - Capacidad y raíces se consultan en el trabajador. En Windows los tamaños físicos e identidades de enlaces duros pueden faltar. Las unidades y perfiles físicos requieren validación en destino. Los datos de caché nunca autorizan borrado.
+
+### RetroTree Manager
+
+El workspace incorpora un ejecutable SDL2 independiente que reutiliza el renderizador del analizador. Los contratos de paquetes, red e instalación están separados. El almacén local administra únicamente paquetes registrados y protege las operaciones activas mediante un bloqueo. El adaptador Linux y su instalación en hardware siguen pendientes de validación. Véase docs/MANAGER.md.

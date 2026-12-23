@@ -218,3 +218,53 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La interfaz muestra iconos y botones gráficos, recorta texto, ofrece métricas lógica, física y diferencia absoluta y mantiene los estados de caché. No se modificó el formato de caché ni el escáner.
 - Windows x64 pasó fmt, Clippy con advertencias como errores, 52 pruebas y build release con Cargo.lock. Las mediciones y capturas SDL se encuentran en benchmarks/phase41-windows.md.
 - La fase 4.1 queda pendiente de validación física en XF40H. El rendimiento y la memoria de las versiones nuevas no se han medido en la consola. No se inició fase 5.
+
+### Fase 4.1 — correcciones BUG-01 y BUG-02
+
+- El usuario detectó ambos problemas durante pruebas físicas en XF40H. El diálogo calculaba su altura a partir de las líneas restantes tras aplicar el desplazamiento. Ahora el área se calcula con el contenido completo, el desplazamiento se limita a las filas disponibles y el título y las instrucciones permanecen visibles.
+- La navegación incluía bloques descendientes, retorno al padre mediante cruceta y saltos circulares. Ahora solo participan los bloques raíz de la ubicación y los grupos virtuales equivalentes, sin duplicados ni saltos circulares. A y B controlan entrada y retorno, y L2/R2 conservan la profundidad exclusivamente visual.
+- Se resuelve la escena antes de cada acción pendiente cuando cambia la ubicación o profundidad. Cambiar de Mapa a Lista ya no expande automáticamente Otros.
+- Las pruebas cubren diálogos con y sin desbordamiento, límites y redimensionado, consumo exclusivo de acciones, rectángulos anidados, candidatos duplicados, foco, retorno y grupos virtuales. Se simularon pulsaciones repetidas mediante el mapeo de botones SDL.
+- Windows pasó fmt, Clippy con advertencias como errores, 56 pruebas, builds debug/release y smoke SDL en cuatro resoluciones. La repetición física de estos dos casos en XF40H queda pendiente. No se implementaron operaciones destructivas.
+
+### 2026-12-23 — RetroTree Manager, avance parcial
+
+- Se añadieron el target independiente, gráficos compartidos, interfaz SDL2, proveedores simulados, contratos de paquetes/red/instalación, planificación y coordinación transaccional abstracta.
+- Se integraron semver 1.0.28, sha2 0.10.9 y flate2 1.1.10 desde la caché local. El diagnóstico de resolución y las dependencias pendientes están en docs/MANAGER.md.
+- Windows x64, Rust 1.97.1. Aprobados cargo fmt --all -- --check, cargo clippy --offline --locked --workspace --all-targets -- -D warnings, cargo test --offline --locked --workspace (72 pruebas) y cargo build --offline --locked --workspace --release.
+- Smoke SDL con driver dummy en 320×240, 640×480, 720×720 y 1280×720, todos con salida 0. Ambos --version funcionan sin SDL.
+- Ejecutables release Windows de 4.590.592 B (analizador) y 4.085.248 B (gestor). Una muestra del gestor demo con SDL dummy registró 85.278.720 B de working set y 118.947.840 B de pico. No representa consumo en ROCKNIX.
+- Cargo fetch falló al conectar con index.crates.io:443. Las pruebas individuales y sus errores se documentan en docs/MANAGER.md. Se preparó un workflow manual de resolución que aún no se ha ejecutado.
+- M1 y M2 siguen incompletas. Faltan adaptadores de TAR/JSON e instalación persistente, recuperación, integración de red y empaquetado. No hay ZIP offline instalable ni validación ARM64/ROCKNIX. No se hizo push ni se inició fase 5.
+
+### 2026-12-23 — Manager M1/M2, implementación pendiente de validación ARM64
+
+- Se confirmó la resolución local y el uso de la caché privada excluida de Git. El análisis de Cargo.lock no encontró versiones anteriores de crates del registro eliminadas. Se documentaron las licencias transitivas en docs/MANAGER-LICENSES.md.
+- Se implementaron lectura TAR.GZ acotada, validación JSON/SemVer/SHA-256, planificación, diario y recuperación, adaptador Linux relativo a descriptores, preferencias y proveedor HTTPS de GitHub Releases. El gestor mantiene la separación entre proveedores y conserva caché y configuración del analizador.
+- Windows x64 con Rust 1.97.1 pasó cargo check offline/locked, fmt, Clippy con advertencias como errores y 79 pruebas de workspace. Build release y smoke SDL dummy en 320x240, 640x480, 720x720 y 1280x720 aprobados antes del último ajuste de validación de TAR y controles digitales.
+- Se probaron ambos empaquetadores con datos ELF sintéticos temporales. El ZIP sintético no es instalable. El flujo ARM64 prepara ZIP offline/online, TAR.GZ, checksums e informe ABI.
+- El adaptador Linux todavía no se ha compilado ni probado. Faltan validación de red real, permisos, recuperación e instalación en XF40H. No se generó un ZIP ARM64 instalable. M1 y M2 siguen abiertos. Sin push, publicación ni fase 5. Véase docs/MANAGER.md.
+
+### 2026-12-23 — Gestión de paquetes locales
+
+- Se auditó el inventario existente y se añadió gestión gráfica de paquetes, registro explícito de copias externas, eliminación confirmada y selección de versiones anteriores.
+- Las descargas reutilizan copias verificadas y usan temporales registrados. La limpieza manual solo considera temporales de más de 24 horas. Un bloqueo protege las operaciones activas y la recuperación pendiente impide eliminar paquetes.
+- Se añadieron las cuatro políticas de conservación. El valor predeterminado conserva las dos versiones válidas más recientes. La limpieza automática sigue a una transacción exitosa.
+- Windows x64 pasó fmt, check, Clippy, 86 pruebas offline y build release. El smoke SDL dummy pasó en 320x240, 640x480, 720x720 y 1280x720. La eliminación en Windows se mantiene deshabilitada fuera de fixtures.
+- Se comprobó el empaquetador con ELF sintéticos, incluidos ZIP offline/online, TAR.GZ independiente, registro y SHA256SUMS. El workflow adjunta también el TAR.GZ independiente con su checksum.
+- Linux ARM64 y XF40H siguen pendientes de compilación y validación real. No se ejecutó GitHub Actions, no se publicó ni se inició fase 5 o PortMaster. Véase docs/MANAGER.md.
+
+- La escritura del índice Git fue denegada por el entorno y la solicitud de permisos ampliados fue rechazada por su política. No se creó el commit. Se preparó target/prepare-manager-commit.ps1 para crear el commit desde PowerShell local, preservando los cambios previos del analizador.
+
+### 2026-12-23 — Auditoría de commits aislados
+
+- Se reconstruyeron copias temporales desde HEAD sin modificar el índice Git. La selección de prepare-manager-commit.ps1 pasó check, test y Clippy offline en Windows. Excluye las correcciones de navegación de fase 4.1.
+- La fase 4.1 aislada con src/browser.rs, src/gui/mod.rs, src/gui/render.rs, src/lib.rs y UI_SPEC.md pasó fmt, check, Clippy y 56 pruebas. La combinación completa también pasó check, Clippy y pruebas.
+- La comprobación cruzada ARM64 falló con E0463 por ausencia de core para aarch64-unknown-linux-gnu. Solo está instalado el target Windows MSVC. No se descargaron herramientas ni se ejecutó GitHub Actions.
+- Se recomienda registrar primero fase 4.1 junto con la integración del renderizador compartido y después el Manager con sus manifiestos, empaquetado y workflows. El script anterior mezcla fases y debe sustituirse antes de usar -Commit. No se hizo commit, push ni publicación.
+
+### 2026-12-23 — Preparación de dos commits locales
+
+- Se sustituyó target/prepare-manager-commit.ps1 por un script con vista previa, selección explícita, comprobación del índice y confirmación individual. PROGRESS.md se incluye en el segundo commit.
+- La vista previa pasó en el repositorio de trabajo. Se verificó la creación de ambos commits en un repositorio temporal de prueba con la misma configuración core.autocrlf. El índice y el historial del repositorio de trabajo permanecieron intactos.
+- No se hizo push, se crearon etiquetas ni se publicaron releases. ARM64 queda para el workflow nativo de GitHub Actions.

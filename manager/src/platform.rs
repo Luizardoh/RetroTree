@@ -1,0 +1,26 @@
+//! ROCKNIX integration. Production writes use descriptor-relative Linux operations.
+#[cfg(target_os = "linux")]
+mod linux;
+use crate::contracts::*;
+
+pub struct Rocknix;
+#[cfg(not(target_os = "linux"))]
+impl Installer for Rocknix {
+    fn inspect(&self) -> Result<Installation> {
+        Ok(Installation {
+            present: false,
+            version: None,
+            managed: false,
+            recovery_pending: false,
+        })
+    }
+    fn preview(&self, _: Operation, _: Option<&VerifiedPackage>) -> Result<Preview> {
+        Err("Instalación disponible solo en ROCKNIX ARM64".into())
+    }
+    fn execute(&self, _: &Preview, _: Option<&VerifiedPackage>, _: &Report) -> Result<()> {
+        Err("Plataforma no compatible".into())
+    }
+    fn recover(&self, _: &Report) -> Result<()> {
+        Err("Plataforma no compatible".into())
+    }
+}

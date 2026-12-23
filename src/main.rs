@@ -15,6 +15,10 @@ const REFERENCE_WIDTH: u32 = 640;
 const REFERENCE_HEIGHT: u32 = 360;
 
 fn main() -> Result<(), String> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("retrotree {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let (scan_root, cache_dir, smoke_test, cache_smoke_test) = scan_diagnostic::parse_args()?;
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let scan_root = scan_root.or_else(|| Some(std::path::PathBuf::from("/roms")));

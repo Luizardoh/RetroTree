@@ -1,0 +1,69 @@
+# RetroTree Manager
+
+## Estado al 23 de diciembre de 2026
+
+M1 y M2 permanecen abiertos. El código incluye el gestor SDL2, validación de paquetes TAR.GZ, planificación, diario persistente para Linux, preferencias JSON y el adaptador HTTPS de GitHub Releases. El empaquetador genera ZIP offline y online a partir de ejecutables ARM64 verificados. No se ha generado un ZIP instalable real ni se ha compilado el adaptador Linux en esta sesión.
+
+La resolución de Cargo se completó desde PowerShell local. `cargo fetch --locked` y `cargo fetch --offline --locked` terminaron correctamente. La caché privada está en `G:\Git\RetroTree\.cargo-home` y está excluida de Git mediante `/.cargo-home/`. El error anterior de conexión a index.crates.io:443 correspondía al entorno restringido y ya no bloquea las comprobaciones offline.
+
+## Verificación de dependencias
+
+Se compararon las entradas de Cargo.lock con HEAD. No se eliminaron versiones previas de crates del registro. La entrada del proyecto cambió de 0.1.0 a 0.1.0-alpha.1 y se añadieron las dependencias necesarias del gestor. El inventario de licencias declaradas para los crates añadidos, incluidas las dependencias transitivas de otras plataformas, está en [MANAGER-LICENSES.md](MANAGER-LICENSES.md). Los empaquetadores copian los textos de licencia del grafo de distribución ARM64 y los avisos de Rust y SDL.
+
+| Crate | Versión fijada | Licencia | Uso |
+|---|---|---|---|
+| semver | 1.0.28 | MIT OR Apache-2.0 | Versiones y canales |
+| sha2 | 0.10.9 | MIT OR Apache-2.0 | SHA-256 |
+| flate2 | 1.1.10 | MIT OR Apache-2.0 | Gzip acotado |
+| serde | 1.0.228 | MIT OR Apache-2.0 | Tipos JSON |
+| serde_json | 1.0.151 | MIT OR Apache-2.0 | Manifiestos, recibos y preferencias |
+| tar | 0.4.46 | MIT OR Apache-2.0 | Lectura de entradas TAR |
+| reqwest | 0.12.28 | MIT OR Apache-2.0 | HTTPS con rustls |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Operaciones Linux relativas a descriptores |
+
+Cargo.lock es la fuente de versiones transitivas. No se modificaron algoritmos criptográficos ni se implementaron parsers, descompresores o clientes HTTPS propios.
+
+## Contratos y seguridad
+
+- `Packages`, `Releases` e `Installer` separan proveedores de paquetes, red e instalación. El modo `--demo` utiliza memoria y no accede a la red ni modifica la instalación.
+- El TAR.GZ requiere manifiesto JSON de versión 1, SemVer, SHA-256, rutas permitidas únicas, tamaños acotados y lanzadores idénticos a las plantillas del gestor. No se extraen rutas del archivo directamente al sistema.
+- La plataforma Linux requiere ARM64 y un identificador ROCKNIX/AURKNIX reconocido. Usa descriptores relativos y openat2 sin enlaces ni cruces de montaje bajo la raíz de configuración, bloqueo y comprobación de archivos administrados. Revalida la vista previa, revisiones y procesos antes de escribir.
+- La transacción guarda respaldos y un diario sincronizado antes de cambiar archivos. La recuperación comprueba hashes y se detiene ante cambios externos. Se conservan caché y configuración del analizador. La migración manual requiere confirmación explícita.
+- SHA-256 detecta corrupción. Un checksum descargado del mismo origen que el paquete no ofrece autenticidad independiente. La confianza depende del repositorio y de HTTPS.
+- El cliente GitHub consulta Releases públicas sin credenciales y descarga solo al habilitar la red y solicitar una operación. Aplica límites de tiempo, tamaño y redirecciones. La cancelación se comprueba entre lecturas y no interrumpe una transacción crítica.
+
+## Paquetes locales
+
+El directorio es `packages` junto al ejecutable del gestor. En el ZIP offline corresponde a `retrotree-manager/packages/` desde la raíz extraída. Por ejemplo, si se extrae en `/roms/ports/`, la ruta será `/roms/ports/retrotree-manager/packages/`. El lanzador usa la ubicación del ejecutable, sin depender del directorio de trabajo. Las descargas terminadas se almacenan allí mismo.
+
+Para usar un TAR.GZ existente, copie a ese directorio el archivo `retrotree-v<Versión>-rocknix-arm64.tar.gz` y su archivo homónimo terminado en `.sha256`. El checksum contiene el hash hexadecimal y el nombre completo del TAR.GZ. En **Paquetes locales** se puede verificar y usar una copia externa. La opción **Registrar para gestión** autoriza su futura eliminación y requiere confirmación. El ZIP offline ya incluye el registro del paquete incluido.
+
+La sección muestra versión, arquitectura esperada, tamaño, resultado de validación, propiedad y coincidencia con la versión instalada. Permite instalar, actualizar, reinstalar o elegir una versión anterior con vista previa y confirmación. El total incluye los archivos de paquetes, sus auxiliares y los temporales administrados reconocidos. Los archivos ajenos y los paquetes sin registro nunca se eliminan automáticamente.
+
+Cada paquete administrado tiene un registro `.managed.json` ligado al SHA-256 del archivo. La eliminación comprueba el registro, el paquete y el checksum antes de retirar los tres archivos. No toca `/storage/.config/retrotree/`, la caché ni las preferencias. Un registro inválido o un archivo modificado impide la eliminación. El bloqueo de `packages/.retrotree-packages.lock` protege las operaciones activas, incluso entre procesos del gestor. Si hay recuperación pendiente, se bloquea la eliminación de paquetes.
+
+Las descargas se escriben en temporales `.retrotree-download-*.part` con un marcador `.owner.json`. Una copia existente se verifica antes de solicitar la descarga y nunca se sobrescribe si falla la validación. La limpieza manual solo retira temporales reconocidos con marcador válido y antigüedad mínima de 24 horas.
+
+En **Configuración → Conservación** se puede conservar todo, las dos versiones válidas más recientes (valor predeterminado), solo la instalada o eliminar el paquete instalado tras la instalación. La limpieza automática se ejecuta únicamente después de una instalación, actualización, reinstalación, reparación o cambio de versión exitosos. Los paquetes ajenos, inválidos y en uso se conservan.
+
+La eliminación real de paquetes está deshabilitada en Windows hasta validar su backend. Las pruebas Windows usan exclusivamente directorios temporales. En Linux se emplean descriptores relativos sin seguir enlaces ni cruzar montajes dentro de `packages`. Sigue pendiente validar ese backend en ARM64 y en la XF40H.
+
+## Comprobaciones realizadas
+
+Windows x64, Rust/Cargo 1.97.1, caché privada. Pasaron `cargo check --offline --locked --workspace`, `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` y `cargo test --offline --locked --workspace` con 86 pruebas. También pasaron el build release y el smoke SDL dummy en cuatro resoluciones. Las pruebas de paquetes usan fixtures temporales. El empaquetador se probó con cabeceras ELF sintéticas y se comprobaron ambos ZIP, TAR.GZ, registro, manifiesto y hashes. Esa prueba no produce un instalable real.
+
+## Distribución experimental
+
+El workflow [rocknix-arm64.yml](../.github/workflows/rocknix-arm64.yml) compila en ARM64, ejecuta pruebas y verificaciones ELF/ABI, y adjunta artefactos de distribución. Requiere que el código esté disponible en GitHub. [manager-release.yml](../.github/workflows/manager-release.yml) publica únicamente mediante ejecución manual con etiqueta existente y confirmación PUBLICAR. No se ejecutó ni se hizo push o publicación.
+
+En un entorno ARM64 Linux con binarios compilados, herramientas y verificación ABI disponibles, el empaquetado utiliza:
+
+```sh
+python3 scripts/package-manager.py --analyzer target/aarch64-unknown-linux-gnu/release/retrotree --manager target/aarch64-unknown-linux-gnu/release/retrotree-manager --abi-report target/rocknix/ABI-report.txt --output target/manager-distribution
+```
+
+El ZIP offline contiene el lanzador Ports, el gestor, el TAR.GZ del analizador, su SHA-256 y el registro de gestión. El ZIP online omite el paquete local. El directorio de salida también incluye el TAR.GZ independiente, su checksum y SHA256SUMS. El workflow adjunta el directorio completo y un artefacto separado con el TAR.GZ y su checksum.
+
+## Validación pendiente
+
+El adaptador Linux no se compiló ni se probó en este entorno Windows. Faltan pruebas con el compilador Linux, los permisos y el sistema de archivos reales, interrupciones de instalación y recuperación, así como el acceso real a GitHub Releases y sus límites de API. No se ha validado en XF40H el arranque desde Ports, la navegación con mando, la integración Tools tras reinicio ni la instalación, actualización, reparación y desinstalación. Validar primero con respaldo y datos de prueba. M1 y M2 siguen abiertos hasta superar sus criterios de aceptación. La fase 5 no se ha iniciado.

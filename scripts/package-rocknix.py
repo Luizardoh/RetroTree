@@ -17,7 +17,18 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1"], text=True))
+        ["cargo", "metadata", "--locked", "--format-version", "1",
+         "--filter-platform", "aarch64-unknown-linux-gnu"], text=True))
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+    required = set()
+    pending = list(metadata["workspace_members"])
+    while pending:
+        package_id = pending.pop()
+        if package_id in required:
+            continue
+        required.add(package_id)
+        pending.extend(dep["pkg"] for dep in nodes[package_id]["deps"]
+                       if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp) / "retrotree-rocknix-arm64"
@@ -39,7 +50,7 @@ def main():
         (root / "090-retrotree").chmod(0o755)
         inventory = []
         for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
-            if not package["source"]:
+            if not package["source"] or package["id"] not in required:
                 continue
             license_name = package["license"]
             if not license_name:

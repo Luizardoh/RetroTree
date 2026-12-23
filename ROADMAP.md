@@ -35,3 +35,8 @@ Métricas por tamaño de fixture (10k, 50k, 100k entradas, con distribución var
 ### Fase 4.1 — revisión de interfaz
 
 La validación inicial de fase 4 fue comunicada por el usuario en XF40H con AURKNIX. La fase 4.1 incorpora iconos, métricas de almacenamiento y mejoras de legibilidad. Sus cambios requieren una nueva validación física en la consola. La fase 5 permanece sin iniciar.
+
+### Distribución mediante RetroTree Manager
+
+- M1, gestor gráfico offline, implementado parcialmente. La compilación Linux y la validación del instalador y del ZIP en XF40H siguen pendientes.
+- M2, adaptador GitHub Releases y empaquetado implementados. Faltan pruebas de red reales y validación ARM64. Ambos hitos permanecen abiertos. Véase docs/MANAGER.md.

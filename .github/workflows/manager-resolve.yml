@@ -1,0 +1,28 @@
+name: Resolve Manager dependencies
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - name: Install SDL build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsdl2-dev cmake
+          rustc -Vv
+          cargo -V
+      - name: Verify locked dependencies
+        run: |
+          cargo fetch --locked
+          cargo check --locked -p retrotree-manager --all-targets
+          cargo tree --locked -p retrotree-manager > manager-dependencies.txt
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: manager-resolution
+          path: |
+            Cargo.lock
+            manager-dependencies.txt
+          if-no-files-found: error

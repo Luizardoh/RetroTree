@@ -1,8 +1,13 @@
 [package]
 name = "retrotree"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
+
+[workspace]
+members = ["manager"]
+default-members = [".", "manager"]
+resolver = "3"
 
 [dependencies]
 fontdue = "=0.9.3"
