@@ -56,7 +56,6 @@ fn main() -> io::Result<()> {
     );
     let cancel = AtomicBool::new(false);
     let initial_bytes = memory_bytes()?.0;
-    let resident_bytes;
     let progress = Mutex::<ScanProgress>::default();
     let elapsed;
     let mut cancel_ms = 0.0;
@@ -65,10 +64,8 @@ fn main() -> io::Result<()> {
     let mut bytes = 0;
     let mut written = 0;
     let entries;
-    let node_bytes;
-    let name_bytes;
     let mut status = String::from("complete");
-    match scenario.as_str() {
+    let (node_bytes, name_bytes, resident_bytes) = match scenario.as_str() {
         "initial" | "load" | "incremental" | "journal_load" | "journal_compacted" | "compact" => {
             let mut session = if matches!(scenario.as_str(), "incremental" | "compact") {
                 Some(cache::open(&root, &dir, false, &cancel, &progress)?)
@@ -93,9 +90,11 @@ fn main() -> io::Result<()> {
             written = s.written_bytes;
             entries = s.consulted;
             let mem = s.index.memory_usage();
-            node_bytes = mem.node_capacity_bytes;
-            name_bytes = mem.name_capacity_bytes;
-            resident_bytes = memory_bytes()?.0;
+            (
+                mem.node_capacity_bytes,
+                mem.name_capacity_bytes,
+                memory_bytes()?.0,
+            )
         }
         "journal_build" => {
             // The script creates this marker only inside its unique fixture.
@@ -115,9 +114,11 @@ fn main() -> io::Result<()> {
             bytes = s.disk_bytes;
             entries = s.consulted;
             let mem = s.index.memory_usage();
-            node_bytes = mem.node_capacity_bytes;
-            name_bytes = mem.name_capacity_bytes;
-            resident_bytes = memory_bytes()?.0;
+            (
+                mem.node_capacity_bytes,
+                mem.name_capacity_bytes,
+                memory_bytes()?.0,
+            )
         }
         "full_root" | "full_branch" | "cancel" => {
             let path = if scenario == "full_branch" {
@@ -141,12 +142,14 @@ fn main() -> io::Result<()> {
             entries = result.progress.entries;
             status = format!("{:?}", result.status);
             let mem = result.index.memory_usage();
-            node_bytes = mem.node_capacity_bytes;
-            name_bytes = mem.name_capacity_bytes;
-            resident_bytes = memory_bytes()?.0;
+            (
+                mem.node_capacity_bytes,
+                mem.name_capacity_bytes,
+                memory_bytes()?.0,
+            )
         }
         _ => return Err(io::Error::other("unknown scenario")),
-    }
+    };
     println!(
         "{{\"scenario\":\"{scenario}\",\"status\":\"{status}\",\"elapsed_ms\":{elapsed:.3},\"scan_ms\":{scan_ms},\"save_ms\":{save_ms},\"cancel_ms\":{cancel_ms:.3},\"cache_bytes\":{bytes},\"written_bytes\":{written},\"entries\":{entries},\"initial_bytes\":{initial_bytes},\"resident_bytes\":{resident_bytes},\"peak_bytes\":{},\"node_bytes\":{node_bytes},\"name_bytes\":{name_bytes}}}",
         memory_bytes()?.1
