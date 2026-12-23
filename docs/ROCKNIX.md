@@ -2,7 +2,7 @@
 
 [Leer esta guía en español](rocknix_esp.md)
 
-This is an experimental, read-only build for the XF40H. The device report describes an AArch64 little-endian Cortex-A35, glibc 2.40, Linux 6.12.79, SDL2 approximately 2.32.10, Sway and Wayland at 720×720. These observations come from the user's diagnostic. Runtime compatibility has not yet been verified on the device.
+This experimental, read-only build was tested successfully on an XF40H running AURKNIX, derived from ROCKNIX. The device reported AArch64 Cortex-A35, glibc 2.40, Linux 6.12.79, SDL2 2.32.10, Sway and Wayland at 720×720. Gamepad navigation and scanning responsiveness worked. This validates the tested build and firmware only. Phase 4.1 changes still require physical validation.
 
 ## Build and download
 
@@ -13,9 +13,12 @@ The archive contains the executable, launcher, GPL license, third-party notices 
 ## Manual installation
 
 1. Extract the artifact and then the `.tar.gz` archive.
-2. Copy `retrotree` to `/storage/.config/retrotree/retrotree` and `RetroTree.sh` to `/storage/.config/modules/RetroTree.sh`. Make both executable with `chmod +x` on the device.
-3. Run RetroTree from the ROCKNIX modules menu. The launcher creates only `/storage/.config/retrotree/cache/` and passes `/roms` as the scan root. It does not write to the ROM library.
-4. To uninstall, remove only the two installed files and the RetroTree configuration directory after reviewing its contents. Nothing is installed into `/usr/bin`, `/flash` or the system partition.
+2. Copy `retrotree` and `RetroTree.sh` to `/storage/.config/retrotree/`. Make the executable and launcher executable with `chmod +x`.
+3. Copy `090-retrotree` to `/storage/.config/autostart/` and make it executable. The tested firmware runs custom autostart scripts after its module sync, which otherwise removes custom launchers using `rsync --delete`.
+4. Run RetroTree from Tools after reboot. The autostart script restores `/storage/.config/modules/RetroTree.sh`. The launcher uses `/roms` and stores its cache in `/storage/.config/retrotree/cache/`.
+5. To uninstall, review and remove the RetroTree files, autostart script and configuration directory. Nothing is installed into `/usr/bin`, `/flash` or the system partition.
+
+This autostart ordering was verified on the user's AURKNIX firmware. Other ROCKNIX variants may differ.
 
 ## Launcher and storage
 
@@ -28,6 +31,8 @@ The explicitly selected root is resolved once, allowing `/roms` to point to `/st
 Linux cache identity requires a unique matching `/dev/disk/by-uuid` entry and root identity. UUIDs are treated as opaque bytes, including exFAT's different format. If identity is unavailable or ambiguous, the index is held in memory without persistent reuse. exFAT inode stability across reboots remains unverified. Device names such as `mmcblk0` and `mmcblk1` are never hardcoded. System paths are rejected as scan roots. The index is never authority for destructive operations, which remain disabled.
 
 ## Hardware validation
+
+The user reported VmRSS 60,284 KiB, VmHWM 63,596 KiB and VmSwap 0. The cache was 4.0 MiB, loading took 596 ms after reboot, and an incremental update took 2,489 ms. Tools startup took about 2–3 seconds. The first scan exceeded 99 seconds without a recorded completion time. Cache persistence after reboot was confirmed. Exhaustive detection of external changes remains unverified.
 
 - Confirm app startup, Wayland rendering, fullscreen, 720×720 legibility and physical D-pad, ABXY, shoulders, triggers, Start and Select.
 - Check `/roms` resolves to the expected mount, and that the same exFAT partition is not counted twice. Check `/roms2` only if present.

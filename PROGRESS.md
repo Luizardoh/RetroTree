@@ -1,7 +1,14 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
-Estado: fase 4 cerrada provisionalmente por el usuario. Fase 6 adelantada parcialmente para preparar la prueba experimental ARM64. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows y las pruebas físicas en ROCKNIX siguen pendientes.
+Estado: fase 4 validada inicialmente en XF40H con AURKNIX. Fase 4.1 pendiente de validación física. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows sigue pendiente.
+
+### Validación física inicial de fase 4
+
+- El usuario probó satisfactoriamente la compilación experimental en XF40H con AURKNIX, derivado de ROCKNIX. ARM64, Cortex-A35, glibc 2.40, SDL2 2.32.10 y pantalla 720×720. El mando navegó correctamente y la interfaz respondió durante el escaneo.
+- VmRSS 60.284 KiB, VmHWM 63.596 KiB, VmSwap 0 y caché 4,0 MiB. Carga tras reinicio 596 ms, actualización incremental 2.489 ms y apertura desde Tools de unos 2–3 s. El escaneo inicial superó 99 s sin duración final registrada.
+- Se confirmó persistencia tras reiniciar. La detección exhaustiva de cambios externos sigue pendiente. El autostart probado restaura el lanzador después de la sincronización de módulos en ese firmware.
+- La fase 4.1 requerirá nueva validación física.
 
 ## Estado confirmado por el usuario
 | Elemento | Resultado |

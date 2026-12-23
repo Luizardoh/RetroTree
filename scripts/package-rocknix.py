@@ -28,11 +28,14 @@ def main():
             (Path("THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md"),
             (Path("assets/DejaVu-LICENSE.txt"), "DejaVu-LICENSE.txt"),
             (Path("packaging/rocknix/RetroTree.sh"), "RetroTree.sh"),
+            (Path("packaging/rocknix/090-retrotree"), "090-retrotree"),
             (Path("docs/ROCKNIX.md"), "README-ROCKNIX.md"),
+            (Path("docs/rocknix_esp.md"), "README-ROCKNIX-ES.md"),
         ]:
             shutil.copyfile(source, root / name)
         (root / "retrotree").chmod(0o755)
         (root / "RetroTree.sh").chmod(0o755)
+        (root / "090-retrotree").chmod(0o755)
         inventory = []
         for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
             if not package["source"]:

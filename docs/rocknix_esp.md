@@ -1,6 +1,6 @@
 # Compilación experimental para ROCKNIX ARM64
 
-Esta compilación experimental para la XF40H permite consultar archivos en modo de solo lectura. El diagnóstico del dispositivo indica Cortex-A35 AArch64 little-endian, glibc 2.40, Linux 6.12.79, SDL2 aproximadamente 2.32.10, Sway y Wayland a 720×720. La compatibilidad en ejecución sigue pendiente de validación en la consola.
+La compilación experimental de solo lectura se probó satisfactoriamente en una XF40H con AURKNIX, derivado de ROCKNIX. El dispositivo indicó Cortex-A35 AArch64, glibc 2.40, Linux 6.12.79, SDL2 2.32.10, Sway y Wayland a 720×720. La navegación con mando funcionó y la interfaz siguió respondiendo durante el escaneo. Los cambios de fase 4.1 aún requieren otra prueba física.
 
 ## Compilar y descargar
 
@@ -11,9 +11,12 @@ El archivo contiene el ejecutable, el lanzador, la licencia GPL, los avisos y te
 ## Instalación manual
 
 1. Extrae el artefacto descargado y después el archivo `.tar.gz`.
-2. Copia `retrotree` a `/storage/.config/retrotree/retrotree` y `RetroTree.sh` a `/storage/.config/modules/RetroTree.sh`. En la consola, concede permisos de ejecución a ambos con `chmod +x`.
-3. Abre RetroTree desde el menú de módulos de ROCKNIX. El lanzador crea únicamente `/storage/.config/retrotree/cache/` y utiliza `/roms` como raíz de escaneo. No escribe en la biblioteca de ROMs.
-4. Para desinstalarlo, revisa el contenido de la configuración y retira únicamente los dos archivos instalados y el directorio de configuración de RetroTree. No se instala nada en `/usr/bin`, `/flash` ni en la partición del sistema.
+2. Copia `retrotree` y `RetroTree.sh` a `/storage/.config/retrotree/`. Concede permisos de ejecución a ambos con `chmod +x`.
+3. Copia `090-retrotree` a `/storage/.config/autostart/` y dale permisos de ejecución. En el firmware probado, la sincronización de módulos usa `rsync --delete` y elimina lanzadores personalizados. Los scripts de autostart del usuario se ejecutan después y restauran el lanzador.
+4. Reinicia y abre RetroTree desde Tools. El lanzador restaurado queda en `/storage/.config/modules/RetroTree.sh` y utiliza `/roms` con caché en `/storage/.config/retrotree/cache/`.
+5. Para desinstalar, revisa y retira los archivos de RetroTree, su script de autostart y su configuración. No se instala nada en `/usr/bin`, `/flash` ni en la partición del sistema.
+
+Este mecanismo se validó tras reiniciar el firmware AURKNIX probado. Otras variantes pueden funcionar de manera distinta.
 
 ## Lanzador y almacenamiento
 
@@ -26,6 +29,13 @@ La raíz seleccionada explícitamente se resuelve una vez, lo que permite que `/
 La identidad de caché en Linux requiere una entrada única coincidente en `/dev/disk/by-uuid` y la identidad de la raíz. Los UUID se tratan como bytes opacos, incluido el formato diferente de exFAT. Si la identidad falta o es ambigua, el índice permanece en memoria sin reutilización persistente. La estabilidad de los inodos exFAT tras reiniciar sigue pendiente. Los nombres `mmcblk0` y `mmcblk1` nunca se fijan en el código. Se rechazan rutas del sistema como raíces de escaneo. El índice nunca autoriza operaciones destructivas, que permanecen deshabilitadas.
 
 ## Validación en la consola
+
+Resultados iniciales comunicados para la XF40H
+
+- VmRSS 60.284 KiB, VmHWM 63.596 KiB y VmSwap 0.
+- Caché de 4,0 MiB, carga tras reiniciar de 596 ms y actualización incremental de 2.489 ms.
+- Apertura desde Tools de unos 2–3 segundos. Escaneo inicial superior a 99 segundos, sin duración final registrada.
+- Persistencia de caché tras reiniciar confirmada. La detección exhaustiva de cambios externos sigue pendiente.
 
 - Confirma el inicio, el renderizado Wayland, la pantalla completa, la legibilidad a 720×720 y el funcionamiento físico de cruceta, ABXY, botones superiores, gatillos, Start y Select.
 - Comprueba que `/roms` apunta al montaje esperado y que la misma partición exFAT no se cuenta dos veces. Comprueba `/roms2` solo si existe.
