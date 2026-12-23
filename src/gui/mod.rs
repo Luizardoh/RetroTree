@@ -1,5 +1,5 @@
 mod metrics;
-mod render;
+use retrotree::graphics as render;
 mod worker;
 
 use metrics::{Metric, Metrics};
@@ -111,6 +111,33 @@ struct Frame {
 }
 fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
     Rect { x, y, w, h }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModalLayout {
+    bounds: Rect,
+    row_height: u32,
+    visible: usize,
+    start: usize,
+}
+
+// The viewport depends on the full content count, never on the scroll offset.
+fn modal_layout(w: u32, h: u32, font: u16, total: usize, offset: usize) -> ModalLayout {
+    let row_height = (u32::from(font) + 8).min(h.saturating_sub(8) / 3).max(1);
+    let capacity = (h.saturating_sub(8) / row_height).saturating_sub(2).max(1) as usize;
+    let visible = total.min(capacity);
+    let width = (w.saturating_mul(9) / 10).max(1).min(w);
+    let height = ((visible as u32 + 2) * row_height + 8).min(h);
+    ModalLayout {
+        bounds: rect(
+            ((w - width) / 2) as i32,
+            ((h - height) / 2) as i32,
+            width,
+            height,
+        ),
+        row_height,
+        visible,
+        start: offset.min(total.saturating_sub(visible)),
+    }
 }
 fn frame(w: u32, h: u32) -> Frame {
     let small = w < 500 || h < 320;
@@ -421,13 +448,7 @@ impl App {
                 }
                 self.map_key = Some(key);
             }
-            if !scene
-                .blocks
-                .iter()
-                .any(|v| Some(&v.block.target) == self.browser.focus.as_ref())
-            {
-                self.browser.focus = scene.blocks.first().map(|v| v.block.target.clone());
-            }
+            self.browser.focus = reconcile_map_focus(&scene.blocks, self.browser.focus.as_ref());
         }
         if self.browser.tab == Tab::List {
             self.list = ids;
@@ -537,26 +558,11 @@ impl App {
         let next = self.browser.tab.step(forward);
         if self.browser.tab == Tab::Map
             && next == Tab::List
-            && self.browser.location.groups.is_empty()
-            && let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone())
+            && let Some(Target::Other(ids)) = &self.browser.focus
+            && let Some(&first) = ids.first()
         {
-            let id = match &target {
-                Target::Node(id) => Some(*id),
-                Target::Other(ids) => ids.first().copied(),
-            };
-            if let Some(id) = id {
-                let parent = s.index.nodes()[id as usize].parent;
-                if parent != retrotree::filesystem::index::NONE
-                    && s.index.relative_path(parent) != self.browser.location.path
-                {
-                    self.browser.enter(&s.index, Target::Node(parent));
-                }
-                if matches!(target, Target::Other(_)) {
-                    self.browser.enter(&s.index, target);
-                } else {
-                    self.browser.focus = Some(target);
-                }
-            }
+            // Listing the current location must not implicitly expand Otros.
+            self.browser.focus = Some(Target::Node(first));
         }
         self.browser.tab = next;
         self.dirty = true;
@@ -776,23 +782,42 @@ impl App {
         }
     }
     fn action(&mut self, a: Action) {
+        let font = frame(self.width, self.height).font;
+        let (width, height) = (self.width, self.height);
         if let Some(modal) = &mut self.modal {
             match (modal, a) {
-                (Modal::Menu(_, items, i), Action::Up) => *i = (*i + items.len() - 1) % items.len(),
-                (Modal::Menu(_, items, i), Action::Down) => *i = (*i + 1) % items.len(),
-                (Modal::Menu(_, items, i), Action::A) => {
+                (Modal::Menu(_, items, i), Action::Up) if !items.is_empty() => {
+                    *i = (*i + items.len() - 1) % items.len()
+                }
+                (Modal::Menu(_, items, i), Action::Down) if !items.is_empty() => {
+                    *i = (*i + 1) % items.len()
+                }
+                (Modal::Menu(_, items, i), Action::A) if *i < items.len() => {
                     let command = items[*i].1.clone();
                     self.modal = None;
                     self.command(command);
                 }
                 (Modal::Info(lines, offset), Action::Down) => {
-                    *offset = (*offset + 1).min(lines.len().saturating_sub(1))
+                    let view = modal_layout(width, height, font, lines.len(), *offset);
+                    *offset = (view.start + 1).min(lines.len().saturating_sub(view.visible));
                 }
-                (Modal::Info(_, offset), Action::Up) => *offset = offset.saturating_sub(1),
+                (Modal::Info(lines, offset), Action::Up) => {
+                    *offset = modal_layout(width, height, font, lines.len(), *offset)
+                        .start
+                        .saturating_sub(1);
+                }
                 (_, Action::B | Action::Start) => self.modal = None,
                 _ => {}
             }
             return;
+        }
+        // SDL may deliver several actions before the next frame is drawn.
+        // Resolve navigation against the latest location and depth for each one.
+        if self.dirty && self.session.is_some() {
+            self.rebuild_scene();
+            if self.browser.tab == Tab::List {
+                self.refresh_rows(frame(self.width, self.height));
+            }
         }
         match a {
             Action::Start => self.menu(),
@@ -899,6 +924,9 @@ impl App {
         if self.width != w || self.height != h {
             self.width = w;
             self.height = h;
+            if let Some(Modal::Info(lines, offset)) = &mut self.modal {
+                *offset = modal_layout(w, h, frame(w, h).font, lines.len(), *offset).start;
+            }
             self.dirty = true;
         }
     }
@@ -1328,34 +1356,25 @@ impl App {
             }
         }
         if let Some(modal) = &self.modal {
-            let (title, lines, selected) = match modal {
+            let (title, lines, selected, offset) = match modal {
                 Modal::Menu(title, items, i) => (
                     title.as_str(),
                     items.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
                     Some(*i),
+                    0,
                 ),
                 Modal::Info(lines, offset) => (
                     "Información",
-                    lines.iter().skip(*offset).map(String::as_str).collect(),
+                    lines.iter().map(String::as_str).collect(),
                     None,
+                    *offset,
                 ),
             };
-            let rh = u32::from(f.font) + 8;
-            let count = lines
-                .len()
-                .min((self.height.saturating_sub(30) / rh).max(1) as usize);
-            let start = selected
-                .unwrap_or(0)
-                .saturating_sub(count / 2)
-                .min(lines.len().saturating_sub(count));
-            let w = (self.width * 9 / 10).max(1);
-            let h = (count as u32 + 1) * rh + 8;
-            let boxr = rect(
-                ((self.width - w) / 2) as i32,
-                (self.height.saturating_sub(h) / 2) as i32,
-                w,
-                h,
-            );
+            let initial = modal_layout(self.width, self.height, f.font, lines.len(), offset);
+            let offset = selected.map_or(offset, |i| i.saturating_sub(initial.visible / 2));
+            let view = modal_layout(self.width, self.height, f.font, lines.len(), offset);
+            let (rh, count, start, boxr) = (view.row_height, view.visible, view.start, view.bounds);
+            let w = boxr.w;
             fill(c, boxr, PANEL)?;
             outline(c, boxr, ACCENT)?;
             let icon_size = rh.saturating_sub(5).min(24);
@@ -1407,6 +1426,22 @@ impl App {
                     t.draw(c, s, r, f.font, WHITE)?;
                 }
             }
+            t.draw(
+                c,
+                if selected.is_some() {
+                    "A seleccionar · B / Start cerrar"
+                } else {
+                    "B / Start cerrar"
+                },
+                rect(
+                    boxr.x + 5,
+                    boxr.y + 4 + ((count + 1) as u32 * rh) as i32,
+                    w.saturating_sub(10),
+                    rh,
+                ),
+                f.font,
+                MUTED,
+            )?;
         }
         Ok(())
     }
@@ -1802,40 +1837,53 @@ fn process_memory() -> Option<(usize, usize)> {
     None
 }
 
-/// Move between siblings spatially. Down enters a visible container, and up
-/// returns to it when no sibling lies above. Horizontal wrap reaches every sibling.
-fn map_neighbor(blocks: &[Visual], current: usize, dir: Direction) -> Option<usize> {
-    let here = &blocks.get(current)?.block;
-    if matches!(dir, Direction::Down)
-        && let Some(i) = blocks.iter().position(|v| v.block.parent == Some(current))
-    {
-        return Some(i);
+/// Only the root tiles belong to the current location. Nested tiles are visual
+/// previews. Reject overlapping target memberships defensively.
+fn selectable_blocks(blocks: &[Visual]) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for (i, visual) in blocks.iter().enumerate() {
+        if visual.block.parent.is_some() || visual.block.level != 0 {
+            continue;
+        }
+        match &visual.block.target {
+            Target::Node(id) if seen.insert(*id) => result.push(i),
+            Target::Other(ids) if ids.len() > 1 => {
+                let members: std::collections::HashSet<_> = ids.iter().copied().collect();
+                if members.len() == ids.len() && members.is_disjoint(&seen) {
+                    seen.extend(members);
+                    result.push(i);
+                }
+            }
+            _ => {}
+        }
     }
-    let siblings: Vec<_> = blocks
+    result
+}
+
+fn reconcile_map_focus(blocks: &[Visual], focus: Option<&Target>) -> Option<Target> {
+    let candidates = selectable_blocks(blocks);
+    candidates
         .iter()
-        .enumerate()
-        .filter(|(_, v)| v.block.parent == here.parent)
-        .map(|(i, v)| (i, v.block.rect))
-        .collect();
-    let pos = siblings.iter().position(|(i, _)| *i == current)?;
-    if let Some(i) = treemap::neighbor_rects(siblings.iter().map(|(_, r)| *r), pos, dir) {
-        return Some(siblings[i].0);
-    }
-    if matches!(dir, Direction::Up)
-        && let Some(parent) = here.parent
-    {
-        return Some(parent);
-    }
-    if siblings.len() > 1 {
-        let next = if matches!(dir, Direction::Up | Direction::Left) {
-            (pos + siblings.len() - 1) % siblings.len()
-        } else {
-            (pos + 1) % siblings.len()
-        };
-        Some(siblings[next].0)
-    } else {
-        here.parent
-    }
+        .copied()
+        .find(|&i| Some(&blocks[i].block.target) == focus)
+        .or_else(|| {
+            let Some(Target::Node(id)) = focus else {
+                return None;
+            };
+            candidates.iter().copied().find(
+                |&i| matches!(&blocks[i].block.target, Target::Other(ids) if ids.contains(id)),
+            )
+        })
+        .or_else(|| candidates.first().copied())
+        .map(|i| blocks[i].block.target.clone())
+}
+
+fn map_neighbor(blocks: &[Visual], current: usize, dir: Direction) -> Option<usize> {
+    let candidates = selectable_blocks(blocks);
+    let pos = candidates.iter().position(|&i| i == current)?;
+    treemap::neighbor_rects(candidates.iter().map(|&i| blocks[i].block.rect), pos, dir)
+        .map(|i| candidates[i])
 }
 
 #[derive(Default)]
@@ -1921,6 +1969,8 @@ mod tests {
         let root = fixture.0.join("root");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("before.rom"), b"a").unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder").join("child.rom"), b"child").unwrap();
         let mut app = App::new(Some(root.clone()), Some(fixture.0.join("cache")), 640, 480);
         let wait = |app: &mut App| {
             let deadline = Instant::now() + Duration::from_secs(15);
@@ -1948,13 +1998,39 @@ mod tests {
                 .is_some()
         );
         assert_eq!(app.map_key.as_ref().map(|k| k.0), Some(app.generation));
+        app.mode = Mode::Manual;
+        let folder = app
+            .session
+            .as_ref()
+            .unwrap()
+            .index
+            .find(std::path::Path::new("folder"))
+            .unwrap();
+        app.browser.focus = Some(Target::Node(folder));
+        for _ in 0..10 {
+            app.action(Action::R2);
+        }
+        app.rebuild_scene();
+        assert_eq!(app.browser.focus, Some(Target::Node(folder)));
+        for _ in 0..50 {
+            app.action(button(Button::DPadDown).unwrap());
+            assert!(
+                app.scene.blocks.iter().any(|v| v.block.parent.is_none()
+                    && Some(&v.block.target) == app.browser.focus.as_ref())
+            );
+        }
+        app.browser.focus = Some(Target::Node(folder));
+        app.action(button(Button::A).unwrap());
+        assert_eq!(app.browser.location.path, std::path::Path::new("folder"));
+        app.action(button(Button::B).unwrap());
+        app.rebuild_scene();
+        assert_eq!(app.browser.focus, Some(Target::Node(folder)));
         drop(app);
     }
-    #[test]
-    fn hierarchy_focus_and_keyboard_controls() {
-        let mk = |id, parent: Option<usize>, x, y, w, h| Visual {
+    fn visual(target: Target, parent: Option<usize>, x: i32, y: i32, w: u32, h: u32) -> Visual {
+        Visual {
             block: Block {
-                target: Target::Node(id),
+                target,
                 rect: rect(x, y, w, h),
                 level: u8::from(parent.is_some()),
                 color_root: 0,
@@ -1964,19 +2040,120 @@ mod tests {
             kind: EntryKind::Directory,
             marked: false,
             complete: true,
-        };
+        }
+    }
+    #[test]
+    fn hierarchy_focus_and_keyboard_controls() {
         let blocks = vec![
-            mk(1, None, 0, 0, 100, 100),
-            mk(2, Some(0), 5, 20, 40, 70),
-            mk(3, Some(0), 50, 20, 40, 70),
-            mk(4, None, 110, 0, 100, 100),
+            visual(Target::Node(1), None, 0, 0, 100, 100),
+            visual(Target::Node(2), Some(0), 5, 20, 40, 70),
+            visual(Target::Node(3), Some(0), 50, 20, 40, 70),
+            visual(Target::Node(4), None, 110, 0, 100, 100),
         ];
-        assert_eq!(map_neighbor(&blocks, 0, Direction::Down), Some(1));
-        assert_eq!(map_neighbor(&blocks, 1, Direction::Right), Some(2));
-        assert_eq!(map_neighbor(&blocks, 1, Direction::Up), Some(0));
+        assert_eq!(selectable_blocks(&blocks), vec![0, 3]);
+        assert_eq!(map_neighbor(&blocks, 0, Direction::Down), None);
+        assert_eq!(map_neighbor(&blocks, 1, Direction::Right), None);
+        assert_eq!(map_neighbor(&blocks, 0, Direction::Right), Some(3));
+        let mut current = 0;
+        for _ in 0..100 {
+            current = map_neighbor(&blocks, current, Direction::Right).unwrap_or(current);
+        }
+        assert_eq!(current, 3);
+        assert_eq!(map_neighbor(&blocks, current, Direction::Left), Some(0));
         assert_eq!(key(Keycode::LeftBracket), Some(Action::L2));
         assert_eq!(key(Keycode::RightBracket), Some(Action::R2));
         assert_eq!(key(Keycode::Tab), Some(Action::Select));
+    }
+    #[test]
+    fn modal_viewport_is_stable_and_scroll_is_bounded() {
+        for (total, expected) in [
+            (3, 0),
+            (100, 100 - modal_layout(320, 240, 11, 100, 0).visible),
+        ] {
+            let mut app = App::new(None, None, 320, 240);
+            app.browser.tab = Tab::Map;
+            app.browser.focus = Some(Target::Node(7));
+            app.modal = Some(Modal::Info(vec!["línea".into(); total], 0));
+            let initial = modal_layout(320, 240, 11, total, 0);
+            for _ in 0..200 {
+                for action in [
+                    button(Button::DPadDown).unwrap(),
+                    Action::R2,
+                    Action::Right,
+                    Action::X,
+                ] {
+                    app.action(action);
+                }
+            }
+            let Some(Modal::Info(_, offset)) = &app.modal else {
+                panic!("dialog closed")
+            };
+            assert_eq!(*offset, expected);
+            assert_eq!(
+                modal_layout(320, 240, 11, total, *offset).bounds,
+                initial.bounds
+            );
+            assert_eq!(app.browser.focus, Some(Target::Node(7)));
+            assert_eq!(app.browser.depth, 2);
+            assert!(app.browser.marks.is_empty());
+            for _ in 0..200 {
+                app.action(Action::Up);
+            }
+            assert!(matches!(app.modal, Some(Modal::Info(_, 0))));
+            app.action(Action::B);
+            assert!(app.modal.is_none());
+            assert!(app.running);
+            app.modal = Some(Modal::Info(vec!["nueva".into(); total], 0));
+            assert!(matches!(app.modal, Some(Modal::Info(_, 0))));
+        }
+    }
+    #[test]
+    fn resized_dialog_clamps_scroll() {
+        let mut app = App::new(None, None, 320, 240);
+        app.modal = Some(Modal::Info(vec!["línea".into(); 100], 0));
+        for _ in 0..200 {
+            app.action(Action::Down);
+        }
+        app.resize(720, 720);
+        let Some(Modal::Info(_, offset)) = app.modal else {
+            panic!("dialog closed")
+        };
+        let view = modal_layout(720, 720, frame(720, 720).font, 100, offset);
+        assert_eq!(offset, 100 - view.visible);
+    }
+    #[test]
+    fn depth_focus_and_duplicate_candidates() {
+        let flat = vec![
+            visual(Target::Node(1), None, 0, 0, 100, 100),
+            visual(Target::Other(vec![4, 5]), None, 110, 0, 100, 100),
+        ];
+        let mut nested = vec![
+            visual(Target::Node(1), None, 0, 0, 100, 100),
+            visual(Target::Node(2), Some(0), 5, 20, 80, 70),
+            visual(Target::Other(vec![4, 5]), None, 110, 0, 100, 100),
+        ];
+        assert_eq!(
+            reconcile_map_focus(&nested, Some(&Target::Node(1))),
+            Some(Target::Node(1))
+        );
+        assert_eq!(
+            reconcile_map_focus(&flat, Some(&Target::Other(vec![4, 5]))),
+            Some(Target::Other(vec![4, 5]))
+        );
+        nested.push(visual(Target::Node(4), None, 220, 0, 30, 100));
+        nested.push(visual(Target::Node(1), None, 260, 0, 30, 100));
+        assert_eq!(selectable_blocks(&nested), vec![0, 2]);
+        assert_eq!(
+            reconcile_map_focus(&nested, Some(&Target::Node(4))),
+            Some(Target::Other(vec![4, 5]))
+        );
+        let mut app = App::new(None, None, 640, 480);
+        app.browser.tab = Tab::Map;
+        app.browser.focus = Some(Target::Other(vec![4, 5]));
+        app.switch_tab(true);
+        assert_eq!(app.browser.tab, Tab::List);
+        assert!(app.browser.location.groups.is_empty());
+        assert_eq!(app.browser.focus, Some(Target::Node(4)));
     }
     #[test]
     fn frames_fit_supported_resolutions() {

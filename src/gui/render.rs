@@ -1,5 +1,5 @@
+use crate::treemap::Rect as BoxRect;
 use fontdue::{Font, FontSettings};
-use retrotree::treemap::Rect as BoxRect;
 use sdl2::{
     pixels::{Color, PixelFormatEnum},
     rect::Rect,

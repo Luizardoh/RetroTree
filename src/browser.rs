@@ -219,6 +219,21 @@ mod tests {
 mod update_tests {
     use super::*;
     #[test]
+    fn back_restores_directory_and_virtual_group_focus() {
+        let index = crate::test_support::sample();
+        let mut browser = Browser::default();
+        let group = Target::Other(vec![1, 4]);
+        assert!(browser.enter(&index, group.clone()));
+        assert!(browser.enter(&index, Target::Node(1)));
+        assert_eq!(browser.location.path, Path::new("Carpeta ñ"));
+        assert!(browser.back());
+        assert_eq!(browser.focus, Some(Target::Node(1)));
+        assert_eq!(browser.ids(&index), vec![1, 4]);
+        assert!(browser.back());
+        assert_eq!(browser.focus, Some(group));
+        assert!(browser.location.path.as_os_str().is_empty());
+    }
+    #[test]
     fn virtual_history_survives_updates_outside_its_parent() {
         let index = crate::test_support::sample();
         let mut browser = Browser::default();
