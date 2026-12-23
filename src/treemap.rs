@@ -217,16 +217,29 @@ pub fn layout_view(
     depth: u8,
     expanded: bool,
 ) -> Vec<Block> {
+    layout_view_by(index, ids, bounds, depth, expanded, |id| {
+        index.nodes()[id as usize].logical
+    })
+}
+
+pub fn layout_view_by(
+    index: &Index,
+    ids: &[NodeId],
+    bounds: Rect,
+    depth: u8,
+    expanded: bool,
+    weight: impl Fn(NodeId) -> u64,
+) -> Vec<Block> {
     fn visit(
         index: &Index,
         ids: &[NodeId],
         r: Rect,
-        levels: (u8, u8, Option<usize>),
-        root: Option<NodeId>,
+        levels: (u8, u8, Option<usize>, Option<NodeId>),
         expanded: bool,
+        weight: &impl Fn(NodeId) -> u64,
         out: &mut Vec<Block>,
     ) {
-        let (depth, level, parent) = levels;
+        let (depth, level, parent, root) = levels;
         if depth == 0 || r.area() == 0 {
             return;
         }
@@ -235,7 +248,7 @@ pub fn layout_view(
             .map(|&id| Item {
                 id,
                 weight: if index.nodes()[id as usize].counted {
-                    index.nodes()[id as usize].logical
+                    weight(id)
                 } else {
                     0
                 },
@@ -276,9 +289,9 @@ pub fn layout_view(
                         index,
                         &children(index, id),
                         inner,
-                        (depth - 1, level + 1, Some(here)),
-                        Some(color_root),
+                        (depth - 1, level + 1, Some(here), Some(color_root)),
                         false,
+                        weight,
                         out,
                     );
                 }
@@ -290,9 +303,9 @@ pub fn layout_view(
         index,
         ids,
         bounds,
-        (depth.clamp(1, 6), 0, None),
-        None,
+        (depth.clamp(1, 6), 0, None, None),
         expanded,
+        &weight,
         &mut out,
     );
     out

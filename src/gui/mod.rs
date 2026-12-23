@@ -1,6 +1,8 @@
+mod metrics;
 mod render;
 mod worker;
 
+use metrics::{Metric, Metrics};
 use render::{ACCENT, BG, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, outline, palette};
 use retrotree::browser::{Browser, Tab};
 use retrotree::filesystem::cache::{Mode, Session};
@@ -40,6 +42,7 @@ enum Action {
 enum Command {
     Status,
     Sort,
+    Metric(Metric),
     Info,
     Open,
     Mark,
@@ -50,6 +53,23 @@ enum Command {
     Compact,
     Cancel,
     Exit,
+}
+impl Command {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Status | Self::Info => "info",
+            Self::Sort => "list",
+            Self::Metric(_) => "storage",
+            Self::Open => "folder_open",
+            Self::Mark => "check_box_outline_blank",
+            Self::Verify(false) => "search",
+            Self::Verify(true) | Self::Rebuild => "refresh",
+            Self::Mode(_) => "settings",
+            Self::Reload | Self::Compact => "database",
+            Self::Cancel => "close",
+            Self::Exit => "arrow_back",
+        }
+    }
 }
 enum Modal {
     Menu(String, Vec<(String, Command)>, usize),
@@ -95,9 +115,9 @@ fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
 fn frame(w: u32, h: u32) -> Frame {
     let small = w < 500 || h < 320;
     let (head, tabs, path, detail, foot, font) = if small {
-        (20, 20, 18, 42, 30, 11)
+        (20, 20, 26, 42, 30, 11)
     } else {
-        (28, 26, 24, 60, 38, 15)
+        (28, 26, 34, 60, 38, 15)
     };
     let head = head.min(h / 5);
     let tabs = tabs.min(h / 5);
@@ -135,16 +155,26 @@ fn kind(k: EntryKind) -> &'static str {
         EntryKind::Unknown => "Desconocido",
     }
 }
-fn glyph(k: EntryKind) -> &'static str {
+fn icon_for(k: EntryKind) -> &'static str {
     match k {
-        EntryKind::Directory => "[D]",
-        EntryKind::File => "[F]",
-        EntryKind::Link => "[L]",
-        _ => "[?]",
+        EntryKind::Directory => "folder",
+        EntryKind::File => "description",
+        _ => "warning",
     }
 }
 fn physical(n: Option<u64>) -> String {
     n.map(|v| format_size(v.into()))
+        .unwrap_or_else(|| "no disponible".into())
+}
+fn difference(logical: u64, allocated: Option<u64>) -> String {
+    allocated
+        .map(|p| {
+            if p >= logical {
+                format!("+{}", format_size(u128::from(p - logical)))
+            } else {
+                format!("-{}", format_size(u128::from(logical - p)))
+            }
+        })
         .unwrap_or_else(|| "no disponible".into())
 }
 
@@ -172,7 +202,10 @@ struct App {
     started: Instant,
     checkpoint: Option<retrotree::browser::Checkpoint>,
     generation: u64,
-    map_key: Option<(u64, PathBuf, u64, u8, u32, u32)>,
+    map_key: Option<(u64, PathBuf, u64, u8, u32, u32, Metric)>,
+    metrics: Metrics,
+    metric_chosen: bool,
+    activity: &'static str,
     sort_name: bool,
     marked_bytes: u128,
 }
@@ -203,6 +236,9 @@ impl App {
             checkpoint: None,
             generation: 0,
             map_key: None,
+            metrics: Metrics::default(),
+            metric_chosen: false,
+            activity: "",
             sort_name: false,
             marked_bytes: 0,
         };
@@ -218,6 +254,13 @@ impl App {
         if self.worker.is_some() {
             return;
         }
+        self.activity = match &job {
+            Job::Open(_, true) => "Escaneando…",
+            Job::Open(_, false) => "Cargando o escaneando…",
+            Job::Update(_, true) => "Actualizando índice…",
+            Job::Update(_, false) => "Comprobando cambios…",
+            Job::Compact => "Compactando caché…",
+        };
         self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact) {
             self.session.as_ref().map(|s| {
                 self.browser.checkpoint(
@@ -269,6 +312,17 @@ impl App {
             }
             .unwrap_or_else(|| "Operación completada".into());
             if let Some(s) = &self.session {
+                let desired = if self.metric_chosen {
+                    self.metrics.metric
+                } else if s.index.nodes()[0].allocated.is_some() && s.index.nodes()[0].complete {
+                    Metric::Physical
+                } else {
+                    Metric::Logical
+                };
+                if !self.metrics.select(desired, &s.index) {
+                    self.metrics.select(Metric::Logical, &s.index);
+                    self.message = "Métrica física no disponible · usando lógico".into();
+                }
                 self.root = Some(s.scope.logical_root.clone());
                 if let Some(saved) = self.checkpoint.take() {
                     self.browser.restore(&s.index, saved);
@@ -309,6 +363,7 @@ impl App {
             self.browser.depth,
             f.map.w,
             f.map.h,
+            self.metrics.metric,
         );
         let ids = if self.browser.tab == Tab::List
             || (self.browser.tab == Tab::Map && self.map_key.as_ref() != Some(&key))
@@ -320,23 +375,24 @@ impl App {
         scene.scope_total = if let Some(group) = self.browser.location.groups.last() {
             group
                 .iter()
-                .map(|&id| u128::from(index.nodes()[id as usize].logical))
+                .map(|&id| u128::from(self.metrics.weight(index, id)))
                 .sum()
         } else {
             index
                 .find(&self.browser.location.path)
-                .map_or(0, |id| u128::from(index.nodes()[id as usize].logical))
+                .map_or(0, |id| u128::from(self.metrics.weight(index, id)))
         };
         if self.browser.tab == Tab::Map {
             if self.map_key.as_ref() == Some(&key) {
                 scene.blocks = std::mem::take(&mut self.scene.blocks);
             } else {
-                for block in treemap::layout_view(
+                for block in treemap::layout_view_by(
                     index,
                     &ids,
                     f.map,
                     self.browser.depth,
                     !self.browser.location.groups.is_empty(),
+                    |id| self.metrics.weight(index, id),
                 ) {
                     let (label, k, marked, complete) = match &block.target {
                         Target::Node(id) => {
@@ -381,11 +437,16 @@ impl App {
                 if self.sort_name {
                     x.name
                         .cmp(&y.name)
-                        .then(y.logical.cmp(&x.logical))
+                        .then(
+                            self.metrics
+                                .weight(index, b)
+                                .cmp(&self.metrics.weight(index, a)),
+                        )
                         .then(a.cmp(&b))
                 } else {
-                    y.logical
-                        .cmp(&x.logical)
+                    self.metrics
+                        .weight(index, b)
+                        .cmp(&self.metrics.weight(index, a))
                         .then(x.name.cmp(&y.name))
                         .then(a.cmp(&b))
                 }
@@ -421,7 +482,7 @@ impl App {
                 let percent = if total == 0 {
                     0.0
                 } else {
-                    n.logical as f64 * 100.0 / total as f64
+                    self.metrics.weight(index, *id) as f64 * 100.0 / total as f64
                 };
                 let marked = self.browser.marks.contains(&index.relative_path(*id));
                 let count = if n.kind == EntryKind::Directory {
@@ -442,15 +503,18 @@ impl App {
                 };
                 vec![
                     format!(
-                        "{} · {} · {:.1}%{}",
+                        "{} · {} {} · {:.1}%{}",
                         kind(n.kind),
-                        format_size(n.logical.into()),
+                        self.metrics.metric.label(),
+                        format_size(u128::from(self.metrics.weight(index, *id))),
                         percent,
                         count
                     ),
                     format!(
-                        "Físico: {} · {} · {}",
+                        "L: {} · F: {} · Δ: {} · {} · {}",
+                        format_size(n.logical.into()),
                         physical(n.allocated),
+                        difference(n.logical, n.allocated),
                         if n.complete { "completo" } else { "incompleto" },
                         if marked { "marcado" } else { "sin marcar" }
                     ),
@@ -461,7 +525,7 @@ impl App {
                 format!("Otros · {} elementos · agrupación virtual", ids.len()),
                 format_size(
                     ids.iter()
-                        .map(|&id| u128::from(index.nodes()[id as usize].logical))
+                        .map(|&id| u128::from(self.metrics.weight(index, id)))
                         .sum(),
                 ),
                 "A expandir · B regresar".into(),
@@ -573,6 +637,12 @@ impl App {
             "RetroTree".into(),
             vec![
                 ("Estado de índice y caché".into(), Command::Status),
+                ("Métrica lógica".into(), Command::Metric(Metric::Logical)),
+                ("Métrica física".into(), Command::Metric(Metric::Physical)),
+                (
+                    "Diferencia absoluta".into(),
+                    Command::Metric(Metric::Difference),
+                ),
                 ("Modo inteligente".into(), Command::Mode(Mode::Smart)),
                 ("Modo manual".into(), Command::Mode(Mode::Manual)),
                 ("Modo completo".into(), Command::Mode(Mode::Full)),
@@ -587,6 +657,19 @@ impl App {
     }
     fn command(&mut self, c: Command) {
         match c {
+            Command::Metric(metric) => {
+                if let Some(s) = &self.session {
+                    if self.metrics.select(metric, &s.index) {
+                        self.metric_chosen = true;
+                        self.map_key = None;
+                        self.dirty = true;
+                        self.message = format!("Métrica: {}", metric.label());
+                    } else {
+                        self.notice =
+                            Some("Espacio físico no disponible para todo el índice".into());
+                    }
+                }
+            }
             Command::Status => {
                 let mut lines = vec![
                     format!("Modo {:?} · {}", self.mode, self.message),
@@ -603,8 +686,16 @@ impl App {
                         s.load_ms,
                         format_size(s.disk_bytes.into())
                     ));
-                    lines.push(format!("Escaneo completo UTC: {}", date(s.last_full)));
-                    lines.push(format!("Verificación UTC: {}", date(s.last_verified)));
+                    lines.push(format!(
+                        "Escaneo completo: {} · {}",
+                        date(s.last_full),
+                        age(s.last_full)
+                    ));
+                    lines.push(format!(
+                        "Verificación: {} · {}",
+                        date(s.last_verified),
+                        age(s.last_verified)
+                    ));
                     lines.push(format!(
                         "Actualización {} ms · +{} -{} ~{}",
                         s.update_ms, s.changes.added, s.changes.removed, s.changes.modified
@@ -835,7 +926,7 @@ impl App {
                     id,
                     label: n.name.to_string_lossy().into_owned(),
                     kind: n.kind,
-                    size: n.logical,
+                    size: self.metrics.weight(&s.index, id),
                     marked: self.browser.marks.contains(&s.index.relative_path(id)),
                 }
             })
@@ -887,10 +978,10 @@ impl App {
             f.font,
             MUTED,
         )?;
-        for (i, (tab, label)) in [
-            (Tab::Map, "Mapa"),
-            (Tab::List, "Lista"),
-            (Tab::Units, "Unidades"),
+        for (i, (tab, label, icon)) in [
+            (Tab::Map, "Mapa", "grid_view"),
+            (Tab::List, "Lista", "list"),
+            (Tab::Units, "Unidades", "storage"),
         ]
         .iter()
         .enumerate()
@@ -901,10 +992,17 @@ impl App {
                 fill(c, r, Color::RGB(39, 55, 72))?;
                 fill(c, rect(r.x, r.y + r.h as i32 - 2, r.w, 2), ACCENT)?;
             }
+            let icon_size = (u32::from(f.font) + 2).min(r.h.saturating_sub(4));
+            t.icon(c, icon, rect(r.x + 5, r.y + 2, icon_size, icon_size), MUTED)?;
             t.draw(
                 c,
                 label,
-                rect(r.x + 6, r.y, r.w.saturating_sub(12), r.h),
+                rect(
+                    r.x + 9 + icon_size as i32,
+                    r.y,
+                    r.w.saturating_sub(14 + icon_size),
+                    r.h,
+                ),
                 f.font,
                 if *tab == self.browser.tab {
                     WHITE
@@ -924,22 +1022,45 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        let status = if self.worker.is_some() {
-            " · trabajando"
+        let status = if self.notice.is_some() && self.activity == "Comprobando cambios…" {
+            "No se pudo verificar"
+        } else if self.worker.is_some() {
+            self.activity
         } else {
-            match self.session.as_ref().map(|s| s.origin) {
-                Some(retrotree::filesystem::cache::Origin::Cache) => {
-                    " · caché, posible desactualización"
+            match self.session.as_ref() {
+                Some(s) if !s.index.nodes()[0].complete => "Índice incompleto",
+                Some(s)
+                    if s.origin == retrotree::filesystem::cache::Origin::Cache
+                        || s.last_verified != s.last_full =>
+                {
+                    "Caché · verificación parcial"
                 }
-                Some(retrotree::filesystem::cache::Origin::Scan) => " · escaneo",
+                Some(_) => "Escaneo completo finalizado",
                 None => "",
             }
         };
+        let half = f.path.h / 2;
         t.draw(
             c,
-            &format!("{path} · nivel {}{}", self.browser.depth, status),
-            f.path,
-            f.font,
+            &short_path(&path, f.path.w.saturating_sub(10), f.font.min(12)),
+            rect(f.path.x + 5, f.path.y, f.path.w.saturating_sub(10), half),
+            f.font.min(12),
+            MUTED,
+        )?;
+        t.draw(
+            c,
+            &format!(
+                "{status} · nivel {} · {}",
+                self.browser.depth,
+                self.metrics.metric.label()
+            ),
+            rect(
+                f.path.x + 5,
+                f.path.y + half as i32,
+                f.path.w.saturating_sub(10),
+                half,
+            ),
+            f.font.min(12),
             MUTED,
         )?;
         if let Some((total, free)) = self.capacity
@@ -969,8 +1090,16 @@ impl App {
                         },
                     )?;
                     outline(c, r, Color::RGB(20, 27, 36))?;
-                    if r.w >= u32::from(f.font) * 4 && r.h >= u32::from(f.font) + 3 {
-                        let tag = if other { "[+]" } else { glyph(v.kind) };
+                    if r.w >= u32::from(f.font) * 4 && r.h >= u32::from(f.font) + 6 {
+                        let size = (u32::from(f.font) + 2).min(24);
+                        let icon = if other {
+                            "folder_copy"
+                        } else if v.marked {
+                            "check_box"
+                        } else {
+                            icon_for(v.kind)
+                        };
+                        t.icon(c, icon, rect(r.x + 3, r.y + 2, size, size), WHITE)?;
                         let flag = if v.marked {
                             " *"
                         } else if !v.complete && !other {
@@ -978,14 +1107,14 @@ impl App {
                         } else {
                             ""
                         };
-                        let label = format!("{tag} {}{flag}", v.label);
+                        let label = format!("{}{flag}", v.label);
                         t.draw(
                             c,
                             &label,
                             rect(
-                                r.x + 4,
+                                r.x + 6 + size as i32,
                                 r.y + 1,
-                                r.w.saturating_sub(8),
+                                r.w.saturating_sub(10 + size),
                                 u32::from(f.font) + 2,
                             ),
                             f.font,
@@ -1024,18 +1153,34 @@ impl App {
                         outline(c, r, ACCENT)?;
                     }
                     let mark = if row.marked { "* " } else { "" };
-                    let size = format_size(row.size.into());
+                    let size_label = format_size(row.size.into());
                     let sw = (u32::from(f.font) * 7).min(r.w / 3);
+                    let size = (u32::from(f.font) + 2).min(rh.saturating_sub(4));
+                    t.icon(
+                        c,
+                        if row.marked {
+                            "check_box"
+                        } else {
+                            icon_for(row.kind)
+                        },
+                        rect(r.x + 4, r.y + 2, size, size),
+                        MUTED,
+                    )?;
                     t.draw(
                         c,
-                        &format!("{mark}{} {}", glyph(row.kind), row.label),
-                        rect(r.x + 4, r.y, r.w.saturating_sub(sw + 8), rh),
+                        &format!("{mark}{}", row.label),
+                        rect(
+                            r.x + 8 + size as i32,
+                            r.y,
+                            r.w.saturating_sub(sw + size + 12),
+                            rh,
+                        ),
                         f.font,
                         WHITE,
                     )?;
                     t.draw(
                         c,
-                        &size,
+                        &size_label,
                         rect(r.x + r.w as i32 - sw as i32, r.y, sw, rh),
                         f.font,
                         MUTED,
@@ -1053,7 +1198,20 @@ impl App {
                         fill(c, r, PANEL)?;
                         outline(c, r, ACCENT)?;
                     }
-                    t.draw(c, &format!("[D] {}", root.display()), r, f.font, WHITE)?;
+                    let size = (u32::from(f.font) + 2).min(rh.saturating_sub(4));
+                    t.icon(c, "storage", rect(r.x + 4, r.y + 2, size, size), MUTED)?;
+                    t.draw(
+                        c,
+                        &root.display().to_string(),
+                        rect(
+                            r.x + 8 + size as i32,
+                            r.y,
+                            r.w.saturating_sub(size + 12),
+                            rh,
+                        ),
+                        f.font,
+                        WHITE,
+                    )?;
                 }
                 if self.roots.is_empty() {
                     t.draw(c, "Sin raíces verificadas", f.map, f.font, MUTED)?;
@@ -1096,24 +1254,80 @@ impl App {
             )
         };
         let fh = f.footer.h / 2;
-        t.draw(
-            c,
-            &footer,
-            rect(5, f.footer.y, self.width.saturating_sub(10), fh),
-            f.font,
-            ACCENT,
-        )?;
-        t.draw(
-            c,
-            if self.browser.multiple {
-                "L1/R1 pestaña · L2/R2 nivel · Select múltiple"
-            } else {
-                "L1/R1 pestaña · L2/R2 nivel · Start · Select"
-            },
-            rect(5, f.footer.y + fh as i32, self.width.saturating_sub(10), fh),
-            f.font,
-            MUTED,
-        )?;
+        if self.worker.is_some() || self.notice.is_some() {
+            t.draw(
+                c,
+                &footer,
+                rect(5, f.footer.y, self.width.saturating_sub(10), fh),
+                f.font,
+                ACCENT,
+            )?;
+        } else {
+            let cell = self.width / 4;
+            let size = fh.saturating_sub(1).clamp(12, 20);
+            for (i, (button, label, color)) in [
+                ("A", "Abrir", ACCENT),
+                ("B", "Atrás", Color::RGB(255, 147, 147)),
+                ("X", "Marca", Color::RGB(143, 185, 255)),
+                ("Y", "Menú", WARN),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = (i as u32 * cell + 4) as i32;
+                t.button(c, button, rect(x, f.footer.y, size, size), color)?;
+                t.draw(
+                    c,
+                    label,
+                    rect(
+                        x + size as i32 + 3,
+                        f.footer.y,
+                        cell.saturating_sub(size + 9),
+                        fh,
+                    ),
+                    f.font.min(13),
+                    WHITE,
+                )?;
+            }
+        }
+        let cell = self.width / 4;
+        let y = f.footer.y + fh as i32;
+        for (i, (key, label)) in [
+            ("L1/R1", "Pestaña"),
+            ("L2/R2", "Nivel"),
+            ("Start", "Menú"),
+            (
+                "Select",
+                if self.browser.multiple {
+                    "Múltiple"
+                } else {
+                    "Selección"
+                },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = (i as u32 * cell + 4) as i32;
+            let key_w = (u32::from(f.font) * 4).min(cell.saturating_sub(8));
+            if key_w >= 25 && fh >= 12 {
+                outline(c, rect(x, y + 1, key_w, fh - 2), MUTED)?;
+                t.draw(
+                    c,
+                    key,
+                    rect(x + 2, y + 1, key_w.saturating_sub(4), fh - 2),
+                    f.font.min(12),
+                    WHITE,
+                )?;
+                t.draw(
+                    c,
+                    label,
+                    rect(x + key_w as i32 + 3, y, cell.saturating_sub(key_w + 9), fh),
+                    f.font.min(12),
+                    MUTED,
+                )?;
+            }
+        }
         if let Some(modal) = &self.modal {
             let (title, lines, selected) = match modal {
                 Modal::Menu(title, items, i) => (
@@ -1145,10 +1359,22 @@ impl App {
             );
             fill(c, boxr, PANEL)?;
             outline(c, boxr, ACCENT)?;
+            let icon_size = rh.saturating_sub(5).min(24);
+            t.icon(
+                c,
+                "more_vert",
+                rect(boxr.x + 5, boxr.y + 3, icon_size, icon_size),
+                ACCENT,
+            )?;
             t.draw(
                 c,
                 title,
-                rect(boxr.x + 6, boxr.y + 2, w.saturating_sub(12), rh),
+                rect(
+                    boxr.x + 10 + icon_size as i32,
+                    boxr.y + 2,
+                    w.saturating_sub(16 + icon_size),
+                    rh,
+                ),
                 f.font,
                 ACCENT,
             )?;
@@ -1163,7 +1389,24 @@ impl App {
                     fill(c, r, Color::RGB(39, 55, 72))?;
                     outline(c, r, ACCENT)?;
                 }
-                t.draw(c, s, r, f.font, WHITE)?;
+                if let Modal::Menu(_, items, _) = modal {
+                    let icon = items[start + j].1.icon();
+                    t.icon(c, icon, rect(r.x + 3, r.y + 2, icon_size, icon_size), MUTED)?;
+                    t.draw(
+                        c,
+                        s,
+                        rect(
+                            r.x + 7 + icon_size as i32,
+                            r.y,
+                            r.w.saturating_sub(icon_size + 10),
+                            r.h,
+                        ),
+                        f.font,
+                        WHITE,
+                    )?;
+                } else {
+                    t.draw(c, s, r, f.font, WHITE)?;
+                }
             }
         }
         Ok(())
@@ -1244,7 +1487,7 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut last_frame: Option<Instant> = None;
     let mut captures = Vec::new();
     let capture_dir = std::env::var_os("RETROTREE_CAPTURE_DIR").map(PathBuf::from);
-    let resolutions = [(320, 240), (640, 480), (720, 720), (800, 480)];
+    let resolutions = [(320, 240), (640, 480), (720, 720), (1280, 720)];
     while app.running {
         app.poll();
         let mut got = false;
@@ -1468,6 +1711,40 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
         }
     }
     Ok(())
+}
+fn short_path(path: &str, width: u32, font: u16) -> String {
+    let limit = (width / u32::from(font.max(1))).saturating_mul(2) as usize;
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= limit || limit < 5 {
+        return path.to_owned();
+    }
+    let prefix = (limit - 1) / 3;
+    let suffix = limit - 1 - prefix;
+    format!(
+        "{}…{}",
+        chars[..prefix].iter().collect::<String>(),
+        chars[chars.len() - suffix..].iter().collect::<String>()
+    )
+}
+
+fn age(seconds: Option<u64>) -> String {
+    let Some(seconds) = seconds else {
+        return "antigüedad desconocida".into();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let elapsed = now.saturating_sub(seconds);
+    if elapsed < 60 {
+        "hace menos de 1 min".into()
+    } else if elapsed < 3600 {
+        format!("hace {} min", elapsed / 60)
+    } else if elapsed < 86400 {
+        format!("hace {} h", elapsed / 3600)
+    } else {
+        format!("hace {} d", elapsed / 86400)
+    }
 }
 fn date(seconds: Option<u64>) -> String {
     let Some(seconds) = seconds else {
@@ -1704,7 +1981,7 @@ mod tests {
     }
     #[test]
     fn frames_fit_supported_resolutions() {
-        for (w, h) in [(320, 240), (640, 480), (720, 720), (800, 480)] {
+        for (w, h) in [(320, 240), (640, 480), (720, 720), (800, 480), (1280, 720)] {
             let f = frame(w, h);
             assert!(f.map.w > 0 && f.map.h > 0);
             assert!(f.map.y + f.map.h as i32 <= f.detail.y);
