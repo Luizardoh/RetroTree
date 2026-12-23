@@ -226,13 +226,28 @@ pub fn open(
         Ok(scope) => scope,
         Err(error) => return scan_without_cache(root, error, cancel, progress),
     };
-    if prospective_directory(cache_dir)?.starts_with(&scope.real_root) {
+    let prospective = prospective_directory(cache_dir)?;
+    #[cfg(target_os = "linux")]
+    if storage::protected_system_path(&prospective) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "caché en ruta del sistema",
+        ));
+    }
+    if prospective.starts_with(&scope.real_root) {
         return Err(io::Error::other(
             "la caché debe estar fuera de la raíz escaneada",
         ));
     }
     fs::create_dir_all(cache_dir)?;
     let dir = cache_dir.canonicalize()?;
+    #[cfg(target_os = "linux")]
+    if storage::protected_system_path(&dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "caché en ruta del sistema",
+        ));
+    }
     if dir.starts_with(&scope.real_root) {
         return Err(io::Error::other(
             "la caché debe estar fuera de la raíz escaneada",

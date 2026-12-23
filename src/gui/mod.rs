@@ -1218,12 +1218,12 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut opened_controllers: Vec<_> = (0..controllers.num_joysticks()?)
         .filter_map(|i| controllers.open(i).ok())
         .collect();
-    let window = video
-        .window("RetroTree", 640, 480)
-        .position_centered()
-        .resizable()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut window_builder = video.window("RetroTree", 640, 480);
+    window_builder.position_centered().resizable();
+    if std::env::var_os("RETROTREE_FULLSCREEN").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        window_builder.fullscreen_desktop();
+    }
+    let window = window_builder.build().map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
     let creator = canvas.texture_creator();
     let mut text = Text::new(&creator)?;

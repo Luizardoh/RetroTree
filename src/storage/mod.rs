@@ -88,6 +88,18 @@ pub(crate) fn validate_relative(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn protected_system_path(path: &Path) -> bool {
+    path.parent().is_none()
+        || path == Path::new("/storage")
+        || [
+            "/proc", "/sys", "/dev", "/boot", "/etc", "/usr", "/flash", "/run", "/var", "/root",
+            "/bin", "/sbin", "/lib", "/lib64",
+        ]
+        .iter()
+        .any(|p| path.starts_with(p))
+}
+
 /// Resolve only the explicitly supplied root. Filesystem roots are never accepted.
 pub fn open_root(path: &Path) -> io::Result<Box<dyn StorageAdapter>> {
     if !path.is_absolute() {
@@ -121,20 +133,43 @@ pub fn open_root(path: &Path) -> io::Result<Box<dyn StorageAdapter>> {
 /// Call on a worker because metadata access can block.
 pub fn available_roots(root: &Path) -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
-    if root.is_absolute() && root.is_dir() {
-        roots.push(root.to_owned());
-    }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     if root == Path::new("/roms") || root == Path::new("/roms2") {
-        roots.clear();
         for path in [Path::new("/roms"), Path::new("/roms2")] {
-            if path.is_dir() {
-                roots.push(path.to_owned());
+            push_distinct_root(&mut roots, path);
+        }
+        return roots;
+    }
+    push_distinct_root(&mut roots, root);
+    roots
+}
+
+fn push_distinct_root(roots: &mut Vec<std::path::PathBuf>, root: &Path) {
+    if !root.is_absolute() || !root.is_dir() {
+        return;
+    }
+    let Ok(real) = root.canonicalize() else {
+        return;
+    };
+    for previous in roots.iter() {
+        if previous.canonicalize().is_ok_and(|p| p == real) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(a), Ok(b)) = (std::fs::metadata(previous), std::fs::metadata(&real))
+                && a.ino() != 0
+                && a.dev() == b.dev()
+                && a.ino() == b.ino()
+            {
+                return;
             }
         }
     }
-    roots
+    roots.push(root.to_owned());
 }
+
 /// Query capacity only on a worker. Values are total and free bytes on the volume.
 #[cfg(windows)]
 pub fn volume_capacity(root: &Path) -> Option<(u64, u64)> {
@@ -157,4 +192,48 @@ pub fn volume_capacity(root: &Path) -> Option<(u64, u64)> {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn volume_capacity(_: &Path) -> Option<(u64, u64)> {
     None
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn protects_system_paths() {
+        for path in ["/", "/usr/bin", "/flash", "/dev/mmcblk0", "/storage"] {
+            assert!(protected_system_path(Path::new(path)));
+        }
+        assert!(!protected_system_path(Path::new(
+            "/storage/.config/retrotree/cache"
+        )));
+        assert!(!protected_system_path(Path::new("/storage/roms")));
+    }
+
+    #[test]
+    fn equivalent_roots_are_not_listed_twice() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture =
+            std::env::temp_dir().join(format!("retrotree-roots-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let first = fixture.join("first");
+        let second = fixture.join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let mut roots = Vec::new();
+        push_distinct_root(&mut roots, &first);
+        push_distinct_root(&mut roots, &first);
+        #[cfg(target_os = "linux")]
+        {
+            let alias = fixture.join("alias");
+            std::os::unix::fs::symlink(&first, &alias).unwrap();
+            push_distinct_root(&mut roots, &alias);
+        }
+        push_distinct_root(&mut roots, &second);
+        assert_eq!(roots, vec![first, second]);
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
 }

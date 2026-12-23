@@ -1,7 +1,7 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
-Estado: fase 4 cerrada provisionalmente por el usuario. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows y las pruebas físicas en ROCKNIX siguen pendientes.
+Estado: fase 4 cerrada provisionalmente por el usuario. Fase 6 adelantada parcialmente para preparar la prueba experimental ARM64. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows y las pruebas físicas en ROCKNIX siguen pendientes.
 
 ## Estado confirmado por el usuario
 | Elemento | Resultado |
@@ -184,3 +184,14 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Se usan los eventos normalizados GameController. Los gatillos se activan a 16.000 y se liberan a 12.000, por dispositivo, evitando repeticiones por fluctuación. Los eventos raw se aceptan solo para mandos sin mapeo SDL.
 - Pruebas Windows repetidas de formato, Clippy, 48 tests y builds debug/release. Se posponen el refinamiento visual y la optimización adicional de RAM hasta disponer de mediciones en la consola.
 - La ejecución de la aplicación, el mando físico, el rendimiento y la validación de almacenamiento en ROCKNIX siguen pendientes. La validación visual manual de Windows sigue pendiente.
+
+### Adelanto experimental de fase 6
+
+- Commit de cierre de fase 4: `27b49f94e82f4c0a9f22b7810beb8c2c1075ab25`. El commit anterior `d4eee33` contiene la licencia GPL. No se hizo push ni se publicó el repositorio.
+- Se separó el enlace SDL2 estático de Windows del enlace dinámico Linux mediante pkg-config. El flujo manual ARM64 verifica ELF, intérprete, dependencias, glibc y símbolos SDL frente a 2.32.10. Prepara un artefacto con fuentes y avisos.
+- El lanzador carga el perfil de ROCKNIX, conserva el entorno SDL/Wayland y solicita pantalla completa mediante SDL. Se verificó el comportamiento de set_kill y de la carga de la base SDL en código público. No se encontró una firma estable para sway_fullscreen.
+- La raíz explícita admite el enlace inicial de /roms. Se deduplican raíces equivalentes, se conservan las raíces distintas y se protege el acceso a rutas del sistema. La identidad persistente Linux requiere UUID verificable y se conserva como dato opaco.
+- Windows x64 pasó fmt, Clippy, 49 pruebas y builds debug/release con Cargo.lock. Se probó el empaquetador localmente con un ejecutable Windows de prueba. La configuración de features se comprobó con cargo tree para Windows y AArch64 Linux.
+- La revisión de patrones del historial y los archivos de trabajo no encontró claves ni rutas personales. El historial contiene una identidad de correo GitHub noreply. Las capturas no contienen metadatos PNG adicionales. La revisión automática tiene límites y no sustituye una revisión humana antes de publicar.
+- El ejecutable ARM64 y su informe ELF todavía no se han generado. El flujo requiere que el usuario autorice la publicación y lo ejecute en GitHub. No se ha validado la compilación Linux, el mando físico, Wayland, exFAT ni el rendimiento en la XF40H. La estabilidad de identidad exFAT entre reinicios sigue pendiente.
+- Instrucciones y lista de validación en docs/ROCKNIX.md. No se implementó fase 5 ni ninguna operación destructiva.

@@ -1,5 +1,40 @@
 # RetroTree
 
+RetroTree is an offline, gamepad-first storage explorer for retro handhelds. It displays a hierarchical treemap and a list of indexed files. The current experimental interface is read-only.
+
+## Status
+
+Windows development builds use bundled, statically linked SDL2. Experimental Linux ARM64 builds use the system SDL2 library. ROCKNIX and XF40H execution, physical controls and storage behavior still require on-device validation.
+
+## Build
+
+Install a stable Rust toolchain. On Windows, install the C++ build tools and CMake. On Linux, install the SDL2 development package and pkg-config.
+
+```sh
+cargo build --locked --release
+cargo test --locked
+```
+
+On Windows, launch with an explicitly selected test directory.
+
+```powershell
+cargo run --locked -- --scan-root "C:\path\to\test" --cache-dir "C:\path\to\cache"
+```
+
+On Linux, pass an absolute `--scan-root` and a separate `--cache-dir`. On Linux ARM64 the default root is `/roms`. The cache is never an authorization for file operations.
+
+## Controls
+
+Use the D-pad to navigate, A to enter, B to go back, X to mark, and Y for information and update actions. L1/R1 switch tabs, L2/R2 change map depth, Start opens the menu and Select changes selection mode. Keyboard equivalents are documented in [UI_SPEC.md](UI_SPEC.md).
+
+## Experimental ROCKNIX build
+
+The **Experimental ROCKNIX ARM64** GitHub Actions workflow runs manually. Its artifact contains the executable, launcher, licenses, source archive and ABI report. Installation and validation steps are in [docs/ROCKNIX.md](docs/ROCKNIX.md). The build has not yet been validated on the XF40H.
+
+## Development
+
+See [PROGRESS.md](PROGRESS.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) for decisions, tests and remaining work. Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## License
 
 RetroTree is free and open-source software licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).

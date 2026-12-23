@@ -113,6 +113,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "retrotree"
 version = "0.1.0"
 dependencies = [
@@ -156,6 +162,7 @@ dependencies = [
  "cfg-if",
  "cmake",
  "libc",
+ "pkg-config",
  "version-compare",
 ]
 

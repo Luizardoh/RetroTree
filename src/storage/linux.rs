@@ -17,6 +17,11 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+// Linux stat fields differ in width between architectures and backends.
+fn widen_unsigned<T: Into<u64>>(value: T) -> u64 {
+    value.into()
+}
+
 pub(super) struct LinuxStorage {
     root: OwnedFd,
     path: PathBuf,
@@ -26,10 +31,7 @@ pub(super) struct LinuxStorage {
 
 impl LinuxStorage {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        if ["/proc", "/sys", "/dev", "/boot", "/etc", "/usr"]
-            .iter()
-            .any(|p| path.starts_with(p))
-        {
+        if super::protected_system_path(path) || path.starts_with("/storage/.config") {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "system root forbidden",
@@ -160,11 +162,11 @@ impl DirectoryReader for LinuxDirectory {
                     volume: stat.st_dev,
                     file: stat.st_ino,
                 }),
-                links: u64::try_from(stat.st_nlink).ok(),
+                links: Some(widen_unsigned(stat.st_nlink)),
                 modified_ns: u64::try_from(stat.st_mtime)
                     .ok()
                     .and_then(|s| s.checked_mul(1_000_000_000))
-                    .and_then(|s| s.checked_add(stat.st_mtime_nsec as u64)),
+                    .and_then(|s| s.checked_add(widen_unsigned(stat.st_mtime_nsec))),
             }));
         }
     }

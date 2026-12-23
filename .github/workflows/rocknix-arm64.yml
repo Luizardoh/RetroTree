@@ -1,0 +1,54 @@
+name: Experimental ROCKNIX ARM64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    env:
+      RUSTFLAGS: -C target-cpu=generic
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsdl2-dev binutils cmake git python3
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component rust-docs
+          rustup default stable
+          rustc -Vv
+          cargo -V
+          pkg-config --modversion sdl2
+      - name: Check and build
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release --target aarch64-unknown-linux-gnu
+      - name: Build SDL 2.32.10 ABI reference
+        run: |
+          git clone --no-checkout https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          git -C "$RUNNER_TEMP/SDL" checkout --detach 5d249570393f7a37e037abf22cd6012a4cc56a71
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/sdl-build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF
+          cmake --build "$RUNNER_TEMP/sdl-build" --target SDL2 --parallel 4
+      - name: Verify ELF and package
+        run: |
+          reference=$(find "$RUNNER_TEMP/sdl-build" -name 'libSDL2-2.0.so.0' -print -quit)
+          test -n "$reference"
+          mkdir -p target/rocknix
+          binary=target/aarch64-unknown-linux-gnu/release/retrotree
+          if ! python3 scripts/verify-rocknix-elf.py "$binary" "$reference" > target/rocknix/ABI-report.txt; then
+            cat target/rocknix/ABI-report.txt
+            exit 1
+          fi
+          echo "=== Runner dynamic dependencies ===" >> target/rocknix/ABI-report.txt
+          ldd "$binary" | tee -a target/rocknix/ABI-report.txt
+          if grep -q 'not found' target/rocknix/ABI-report.txt; then exit 1; fi
+          cat target/rocknix/ABI-report.txt
+          python3 scripts/package-rocknix.py "$binary" target/rocknix/ABI-report.txt target/rocknix/retrotree-rocknix-arm64.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retrotree-rocknix-arm64-experimental
+          path: target/rocknix/retrotree-rocknix-arm64.tar.gz
+          if-no-files-found: error

@@ -10,7 +10,7 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 3 | Persistencia e incremental | Índice versionado e identidad de alcance, arranque con caché sin reescaneo recursivo, cambios parciales y caché inválida con pruebas. |
 | 4 | Interfaz Treemap + lista | Implementada funcionalmente en Windows. Cierre provisional autorizado. Validación física y optimización en ROCKNIX pendientes. |
 | 5 | Operaciones destructivas controladas | Plan de borrado, modal, validación, ejecución solo en fixtures, sincronización y pruebas de seguridad. Bloquear operaciones reales hasta revisión y verificación de plataforma. |
-| 6 | Linux Mint / compilación ARM64 | Retomar laptop cuando usuario decida, inspección ROCKNIX, verificar sysroot/ABI, SDL/backend y rutas. Build reproducible; prueba de diagnóstico en consola. |
+| 6 | Linux / compilación ARM64 | Adelanto experimental autorizado mediante GitHub Actions ARM64, SDL2 del sistema y verificación ELF/ABI. Ejecución y mediciones en XF40H pendientes. |
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
 | 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
 

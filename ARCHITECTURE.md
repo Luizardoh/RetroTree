@@ -23,7 +23,9 @@
 | Compresión | Aplazada. Evaluar solo tras medir en una fase posterior |
 | Errores y logs | Result, error tipado (thiserror opcional), log estructurado sin rutas sensibles en informes compartidos |
 
-SDL2 0.38.0 usa bundled y static-link. La interfaz de fase 4 usa fontdue y DejaVu Sans. Las notificaciones y compresión siguen pendientes. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
+El crate sdl2 0.38.0 usa bundled y static-link en Windows. En Linux se enlaza dinámicamente con SDL2 del sistema mediante pkg-config. La separación por target evita distribuir SDL2 con el paquete ROCKNIX. El flujo experimental verifica símbolos frente a SDL 2.32.10 y limita glibc a 2.40. La ejecución en el firmware sigue pendiente. Véase docs/ROCKNIX.md.
+
+La interfaz de fase 4 usa fontdue y DejaVu Sans. Las notificaciones y compresión siguen pendientes. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
 
 ## Responsabilidades
 ```text
