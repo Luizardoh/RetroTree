@@ -25,6 +25,10 @@
 
 El crate sdl2 0.38.0 usa bundled y static-link en Windows. En Linux se enlaza dinámicamente con SDL2 del sistema mediante pkg-config. La separación por target evita distribuir SDL2 con el paquete ROCKNIX. El flujo experimental verifica símbolos frente a SDL 2.32.10 y limita glibc a 2.40. La ejecución en el firmware sigue pendiente. Véase docs/ROCKNIX.md.
 
+## Validación continua
+
+`.github/workflows/code-validation.yml` ejecuta en matriz Windows x64 y Linux x86_64, usando el canal fijado en `rust-toolchain.toml`. Usa SDL2 bundled/static en Windows y `libsdl2-dev` más pkg-config en Linux. Cachea dependencias y artefactos Cargo por sistema operativo, lockfile y versión de Rust. El fail-fast de la matriz está desactivado para conservar los diagnósticos de ambas plataformas. Ejecuta fmt, Clippy con todos los targets y pruebas bloqueadas. No repite `cargo check`, porque Clippy ya compila esos targets. Este flujo no construye ni publica paquetes. El workflow ARM64 mantiene sus compilaciones nativas, validación ABI y empaquetado.
+
 La interfaz de fase 4 usa fontdue y DejaVu Sans. Las notificaciones y compresión siguen pendientes. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
 
 ## Responsabilidades

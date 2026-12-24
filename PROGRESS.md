@@ -345,3 +345,9 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Añadido al workflow Experimental ROCKNIX ARM64 un job Linux x86_64 independiente que ejecuta fmt, `cargo check`, Clippy con `-D warnings` y las pruebas del workspace. El job ARM64 de compilación, ABI y empaquetado permanece intacto.
 - Revisión estática contra rustix 1.1.6 de Cargo.lock: `st_mtime_nsec` es `c_ulong`, de 64 bits en ARM64 y de 32 bits en ARM32. La conversión emplea `widen_unsigned`, sin reducción de rango, y conserva la aritmética temporal comprobada.
 - En Windows, formato, Clippy, 111 pruebas y release offline/locked pasaron. No se pudo compilar ni ejecutar la cfg Linux localmente porque solo está instalado `x86_64-pc-windows-msvc`; la comprobación efectiva queda delegada al nuevo job Linux y al workflow ARM64.
+
+### CI multiplataforma de código
+
+- Añadido `.github/workflows/code-validation.yml`, activado por push, pull request y despacho manual. Su matriz Windows x64/Linux x86_64 usa `fail-fast: false`, cache Cargo aislada por SO, lockfile y toolchain, SDL2 bundled en Windows y dependencias del sistema en Linux.
+- La matriz ejecuta fmt, Clippy bloqueado sobre todos los targets y todas las pruebas. No incluye un `cargo check` duplicado, porque Clippy compila ya esos mismos targets. El workflow no empaqueta ni publica.
+- `rocknix-arm64.yml` permanece sin cambios. Conserva la compilación ARM64, las pruebas nativas, comprobación ABI y generación de distribuciones.
