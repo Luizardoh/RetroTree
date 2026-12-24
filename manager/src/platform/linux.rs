@@ -207,10 +207,10 @@ fn snapshot(d: &Disk) -> Result<(Option<String>, [FileState; 5])> {
         .as_deref()
         .map(serde_json::from_slice::<Receipt>)
         .transpose()
-        .map_err(|_| "Recibo inválido")?;
+        .map_err(|_| "Conflicto en .retrotree-manager/installed.json: recibo inválido. No se modificó ningún archivo.".to_owned())?;
     if let Some(r) = parsed {
         if r.format != 1 || r.hashes.len() != 4 || semver::Version::parse(&r.version).is_err() {
-            return Err("Recibo incompatible".into());
+            return Err("Conflicto en .retrotree-manager/installed.json: recibo incompatible. No se modificó ningún archivo.".into());
         }
         let mut states = [FileState::Missing; 5];
         for (i, p) in Part::ALL[..4].iter().enumerate() {
@@ -235,6 +235,7 @@ fn snapshot(d: &Disk) -> Result<(Option<String>, [FileState; 5])> {
         tools.as_deref(),
         include_bytes!("../../../packaging/rocknix/RetroTree.sh"),
         include_bytes!("../../../packaging/rocknix/090-retrotree"),
+        include_bytes!("fixtures/090-retrotree-manual-v1"),
     );
     for (i, bytes) in [binary, launcher, auto, tools].into_iter().enumerate() {
         if bytes.is_some() {
@@ -317,7 +318,16 @@ impl Installer for Rocknix {
             return Ok(Preview {
                 operation: op,
                 revision: journal::revision(&d)?,
-                description: vec!["Restaurar instalación anterior".into()],
+                description: vec![
+                    "Estado actual: recuperación transaccional pendiente".into(),
+                    "Versión actual: desconocida hasta completar la recuperación".into(),
+                    "Versión del paquete: no aplica".into(),
+                    "Archivos afectados: los destinos registrados en el diario durable".into(),
+                    "Conflictos: la recuperación validará hashes y se detendrá ante cambios externos".into(),
+                    "Respaldos: se restaurarán desde los respaldos del diario".into(),
+                    "Caché y preferencias: se conservan".into(),
+                    "Consecuencia: restaurar el estado previo de la última transacción".into(),
+                ],
             });
         }
         if journal::pending(&d)? {
@@ -332,18 +342,79 @@ impl Installer for Rocknix {
                 }
             }
         }
-        let migrate = op == Operation::Reinstall && states.contains(&FileState::Manual);
         let candidate = pkg.map(|p| p.package().version.as_str());
-        let changes = planning::plan(op, states, version.as_deref(), candidate, migrate)?;
-        let mut description = vec![if migrate {
-            "Migración manual explícita".into()
-        } else {
-            "Se conserva caché y configuración".into()
-        }];
-        description.extend(changes.iter().map(|c| match c {
-            Change::Write(p) => format!("Escribir {}", planning::relative_path(*p)),
-            Change::Remove(p) => format!("Retirar {}", planning::relative_path(*p)),
-        }));
+        let changes = planning::plan(op, states, version.as_deref(), candidate)?;
+        let state = firmware::installation_state(states);
+        let state_label = match state {
+            InstallationState::NotInstalled => "Sin instalar",
+            InstallationState::ManualUnknownVersion => "Instalación manual, versión desconocida",
+            InstallationState::ManualKnownVersion => "Instalación manual",
+            InstallationState::Managed => "Instalación administrada",
+            InstallationState::Incomplete => "Instalación incompleta o dañada",
+            InstallationState::Indeterminate => "Estado indeterminado",
+            InstallationState::RecoveryPending => "Recuperación pendiente",
+        };
+        let mut description = vec![
+            format!("Estado existente: {state_label}"),
+            format!(
+                "Versión actual: {}",
+                version.as_deref().unwrap_or("desconocida")
+            ),
+            format!("Versión del paquete: {}", candidate.unwrap_or("no aplica")),
+        ];
+        let written: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Write(component) => Some(planning::relative_path(*component)),
+                Change::Remove(_) => None,
+            })
+            .collect();
+        let removed: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Remove(component) => Some(planning::relative_path(*component)),
+                Change::Write(_) => None,
+            })
+            .collect();
+        description.push("Archivos que serán sustituidos:".into());
+        description.extend(written.iter().map(|path| format!("  {path}")));
+        if written.is_empty() {
+            description.push("  ninguno".into());
+        }
+        description.push("Archivos que serán retirados:".into());
+        description.extend(removed.iter().map(|path| format!("  {path}")));
+        if removed.is_empty() {
+            description.push("  ninguno".into());
+        }
+        description.push(
+            "Conflictos: ninguno; los destinos coinciden con archivos ausentes o reconocidos"
+                .into(),
+        );
+        let backups: Vec<_> = changes
+            .iter()
+            .filter_map(|change| {
+                let component = match change {
+                    Change::Write(component) | Change::Remove(component) => *component,
+                };
+                (planning::COMPONENTS
+                    .iter()
+                    .position(|candidate| *candidate == component)
+                    .is_some_and(|index| states[index] != FileState::Missing))
+                .then_some(planning::relative_path(component))
+            })
+            .collect();
+        description.push("Archivos que serán respaldados:".into());
+        description.extend(backups.iter().map(|path| format!("  {path}")));
+        if backups.is_empty() {
+            description.push("  ninguno".into());
+        }
+        description.push("Caché y preferencias: se conservan intactas".into());
+        description.push(match op {
+            Operation::MigrateManual => "Consecuencia: migrar los archivos manuales reconocidos, guardar sus respaldos y registrar la versión del paquete".into(),
+            Operation::Install => "Consecuencia: instalar los componentes verificados en las rutas fijas y escribir el recibo del Manager".into(),
+            Operation::Uninstall => "Consecuencia: retirar solo componentes identificados como administrados".into(),
+            _ => "Consecuencia: sustituir solo los componentes reconocidos y registrar la transacción para recuperación".into(),
+        });
         Ok(Preview {
             operation: op,
             description,

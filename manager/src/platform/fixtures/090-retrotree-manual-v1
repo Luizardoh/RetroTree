@@ -1,0 +1,8 @@
+#!/bin/sh
+
+APP="/storage/.config/retrotree"
+DEST="/storage/.config/modules/RetroTree.sh"
+
+if [ -x "$APP/retrotree" ] && [ -f "$APP/RetroTree.sh" ]; then
+    cp "$APP/RetroTree.sh" "$DEST" && chmod +x "$DEST"
+fi

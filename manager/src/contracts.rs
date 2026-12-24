@@ -57,6 +57,7 @@ pub enum Operation {
     Update,
     Downgrade,
     Reinstall,
+    MigrateManual,
     Repair,
     Uninstall,
     Recover,

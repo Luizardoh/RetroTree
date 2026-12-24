@@ -48,10 +48,11 @@ pub(super) fn matches_manual_install(
     tools: Option<&[u8]>,
     expected_launcher: &[u8],
     expected_autostart: &[u8],
+    legacy_autostart: &[u8],
 ) -> bool {
     binary.is_some_and(|b| b.starts_with(b"\x7fELF"))
         && launcher == Some(expected_launcher)
-        && autostart == Some(expected_autostart)
+        && (autostart == Some(expected_autostart) || autostart == Some(legacy_autostart))
         && tools.is_none_or(|bytes| Some(bytes) == launcher)
 }
 
@@ -128,6 +129,13 @@ DISTRO_DEVICE="RK3326""#;
     fn identifies_manual_install_without_manager_receipt() {
         let launcher = include_bytes!("../../../packaging/rocknix/RetroTree.sh");
         let autostart = include_bytes!("../../../packaging/rocknix/090-retrotree");
+        let legacy_autostart = include_bytes!("fixtures/090-retrotree-manual-v1");
+        let mut expected_legacy = autostart[..10].to_vec();
+        expected_legacy.push(b'\n');
+        expected_legacy.extend_from_slice(&autostart[10..]);
+        assert_eq!(legacy_autostart.as_slice(), expected_legacy);
+        assert_eq!(autostart.len(), 210);
+        assert_eq!(legacy_autostart.len(), 211);
         assert!(matches_manual_install(
             Some(b"\x7fELFfixture"),
             Some(launcher),
@@ -135,6 +143,27 @@ DISTRO_DEVICE="RK3326""#;
             Some(launcher),
             launcher,
             autostart,
+            legacy_autostart,
+        ));
+        assert!(matches_manual_install(
+            Some(b"\x7fELFfixture"),
+            Some(launcher),
+            Some(legacy_autostart),
+            Some(launcher),
+            launcher,
+            autostart,
+            legacy_autostart,
+        ));
+        let mut changed_autostart = autostart.to_vec();
+        changed_autostart[10] ^= 1;
+        assert!(!matches_manual_install(
+            Some(b"\x7fELFfixture"),
+            Some(launcher),
+            Some(&changed_autostart),
+            Some(launcher),
+            launcher,
+            autostart,
+            legacy_autostart,
         ));
         assert!(!matches_manual_install(
             Some(b"\x7fELFfixture"),
@@ -143,6 +172,7 @@ DISTRO_DEVICE="RK3326""#;
             Some(b"foreign"),
             launcher,
             autostart,
+            legacy_autostart,
         ));
     }
 

@@ -33,6 +33,7 @@ enum Item {
     Versions,
     Local,
     Reinstall,
+    MigrateManual,
     Repair,
     Settings,
     Uninstall,
@@ -284,6 +285,7 @@ impl App {
                 Operation::Install => "Instalar",
                 Operation::Update => "Actualizar",
                 Operation::Downgrade => "Instalar versión anterior",
+                Operation::MigrateManual => "Migrar instalación manual",
                 _ => "Reinstalar",
             };
             actions.push((LocalAction::Install, label));
@@ -297,6 +299,12 @@ impl App {
         actions
     }
     fn local_operation(installed: &Installation, p: &Package) -> Operation {
+        if matches!(
+            installed.state,
+            InstallationState::ManualUnknownVersion | InstallationState::ManualKnownVersion
+        ) {
+            return Operation::MigrateManual;
+        }
         if !installed.present {
             return Operation::Install;
         }
@@ -323,7 +331,12 @@ impl App {
                 (Item::Exit, "Salir"),
             ];
         }
-        let mut items = if self.installation.present {
+        let mut items = if matches!(
+            self.installation.state,
+            InstallationState::ManualUnknownVersion | InstallationState::ManualKnownVersion
+        ) {
+            vec![(Item::MigrateManual, "Migrar instalación manual")]
+        } else if self.installation.present {
             vec![
                 (Item::Update, "Actualizar"),
                 (Item::Reinstall, "Reinstalar"),
@@ -337,7 +350,12 @@ impl App {
             (Item::Local, "Paquetes locales"),
             (Item::Settings, "Configuración"),
         ]);
-        if self.installation.present {
+        if self.installation.present
+            && !matches!(
+                self.installation.state,
+                InstallationState::ManualUnknownVersion | InstallationState::ManualKnownVersion
+            )
+        {
             items.push((Item::Uninstall, "Desinstalar"));
         }
         items.push((Item::Exit, "Salir"));
@@ -379,6 +397,7 @@ impl App {
                     Item::Install => Operation::Install,
                     Item::Update => Operation::Update,
                     Item::Reinstall => Operation::Reinstall,
+                    Item::MigrateManual => Operation::MigrateManual,
                     Item::Repair => Operation::Repair,
                     Item::Uninstall => Operation::Uninstall,
                     Item::Recover => Operation::Recover,
@@ -435,7 +454,8 @@ impl App {
                         self.scroll = 0;
                     }
                     _ => {
-                        self.scroll = move_index(self.scroll, action, lines.len());
+                        let count = wrap_dialog_lines(&lines).len();
+                        self.scroll = move_index(self.scroll, action, count);
                         self.dialog = Some(Dialog::Message(lines));
                     }
                 },
@@ -537,7 +557,15 @@ impl App {
                         });
                     }
                     _ => {
-                        let count = p.description.len() + 1;
+                        let count = wrap_dialog_lines(
+                            &std::iter::once(format!(
+                                "Operación: {}",
+                                operation_label(p.operation)
+                            ))
+                            .chain(p.description.clone())
+                            .collect::<Vec<_>>(),
+                        )
+                        .len();
                         self.scroll = move_index(self.scroll, action, count);
                         self.dialog = Some(Dialog::Confirm(p, pkg));
                     }
@@ -724,6 +752,45 @@ fn retention_label(policy: Retention) -> &'static str {
         Retention::DeleteAfterInstall => "Eliminar tras instalar",
     }
 }
+fn operation_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Install => "Instalar",
+        Operation::Update => "Actualizar",
+        Operation::Downgrade => "Instalar versión anterior",
+        Operation::Reinstall => "Reinstalar",
+        Operation::MigrateManual => "Migrar instalación manual",
+        Operation::Repair => "Reparar",
+        Operation::Uninstall => "Desinstalar",
+        Operation::Recover => "Recuperar instalación",
+    }
+}
+fn wrap_dialog_lines(lines: &[String]) -> Vec<String> {
+    const WIDTH: usize = 42;
+    lines
+        .iter()
+        .flat_map(|line| {
+            let mut wrapped = Vec::new();
+            let mut current = String::new();
+            for word in line.split_whitespace() {
+                if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > WIDTH
+                {
+                    wrapped.push(std::mem::take(&mut current));
+                }
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(word);
+            }
+            if !current.is_empty() {
+                wrapped.push(current);
+            }
+            if wrapped.is_empty() {
+                wrapped.push(String::new());
+            }
+            wrapped
+        })
+        .collect()
+}
 fn move_index(i: usize, action: Input, n: usize) -> usize {
     if n == 0 {
         return 0;
@@ -900,7 +967,7 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                 ),
                 Dialog::Confirm(p, _) => (
                     "Confirmar operación",
-                    std::iter::once(format!("{:?}", p.operation))
+                    std::iter::once(format!("Operación: {}", operation_label(p.operation)))
                         .chain(p.description.clone())
                         .collect(),
                 ),
@@ -977,6 +1044,11 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                     ],
                 ),
             }
+        };
+        let lines = if matches!(app.dialog, Some(Dialog::Message(_) | Dialog::Confirm(_, _))) {
+            wrap_dialog_lines(&lines)
+        } else {
+            lines
         };
         let x = (w / 20) as i32;
         let width = w.saturating_sub((x as u32) * 2);
@@ -1239,5 +1311,45 @@ mod tests {
             App::local_actions(&entry, &installed)[0].1,
             "Instalar versión anterior"
         );
+    }
+    #[test]
+    fn manual_install_offers_explicit_migration() {
+        let installed = Installation {
+            present: true,
+            version: None,
+            managed: false,
+            recovery_pending: false,
+            state: InstallationState::ManualUnknownVersion,
+        };
+        let package = Package {
+            id: "fixture".into(),
+            version: "1.2.3".into(),
+            origin: Origin::Local,
+        };
+        assert_eq!(
+            App::local_operation(&installed, &package),
+            Operation::MigrateManual
+        );
+        let labels: Vec<_> = App::local_actions(
+            &LocalEntry {
+                package,
+                size: 100,
+                valid: Ok(()),
+                managed: true,
+            },
+            &installed,
+        )
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+        assert_eq!(labels.first(), Some(&"Migrar instalación manual"));
+    }
+    #[test]
+    fn dialog_text_wraps_for_small_screens() {
+        let wrapped = wrap_dialog_lines(&[
+            "Archivos que serán sustituidos: retrotree/retrotree, autostart/090-retrotree".into(),
+        ]);
+        assert!(wrapped.len() > 1);
+        assert!(wrapped.iter().all(|line| line.chars().count() <= 42));
     }
 }

@@ -45,7 +45,6 @@ pub fn plan(
     files: [FileState; 5],
     installed: Option<&str>,
     candidate: Option<&str>,
-    migrate: bool,
 ) -> Result<Vec<Change>> {
     let exists = files.iter().any(|s| *s != FileState::Missing);
     match operation {
@@ -53,6 +52,7 @@ pub fn plan(
         Operation::Update
         | Operation::Downgrade
         | Operation::Reinstall
+        | Operation::MigrateManual
         | Operation::Repair
         | Operation::Uninstall
             if !exists =>
@@ -61,14 +61,37 @@ pub fn plan(
         }
         _ => {}
     }
-    if files.contains(&FileState::Foreign) {
-        return Err("Hay archivos de otra aplicación".into());
+    let conflicts: Vec<_> = COMPONENTS
+        .into_iter()
+        .zip(files)
+        .filter_map(|(component, state)| match state {
+            FileState::Foreign => Some(format!(
+                "{}: archivo ajeno, no coincide con una plantilla reconocida",
+                relative_path(component)
+            )),
+            FileState::Modified => Some(format!(
+                "{}: archivo administrado modificado desde su recibo",
+                relative_path(component)
+            )),
+            _ => None,
+        })
+        .collect();
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "Conflictos detectados. No se modificó ningún archivo.\n{}",
+            conflicts.join("\n")
+        ));
     }
-    if files.contains(&FileState::Modified) {
-        return Err("Hay archivos modificados sin verificar".into());
+    let manual_install = files[..3].iter().all(|state| *state == FileState::Manual)
+        && matches!(files[3], FileState::Manual | FileState::Missing)
+        && files[4] == FileState::Missing;
+    if operation == Operation::MigrateManual && !manual_install {
+        return Err("La migración requiere una instalación manual completa que coincida con las plantillas reconocidas.".into());
     }
-    if files.contains(&FileState::Manual) && (!migrate || operation == Operation::Uninstall) {
-        return Err("Se requiere migración explícita antes de modificar".into());
+    if files.contains(&FileState::Manual) && operation != Operation::MigrateManual {
+        return Err(
+            "Instalación manual detectada. Use «Migrar instalación manual» para continuar.".into(),
+        );
     }
     if operation == Operation::Uninstall {
         return Ok(COMPONENTS
@@ -125,7 +148,6 @@ mod tests {
             [FileState::Missing; 5],
             None,
             Some("1.0.0"),
-            false,
         )
         .unwrap();
         assert_eq!(changes.len(), 5);
@@ -138,7 +160,7 @@ mod tests {
     #[test]
     fn manual_migration_only_writes_fixed_managed_paths() {
         let changes = plan(
-            Operation::Reinstall,
+            Operation::MigrateManual,
             [
                 FileState::Manual,
                 FileState::Manual,
@@ -148,7 +170,6 @@ mod tests {
             ],
             None,
             Some("1.0.0"),
-            true,
         )
         .unwrap();
         assert_eq!(changes.len(), COMPONENTS.len());
@@ -161,26 +182,48 @@ mod tests {
         }));
     }
     #[test]
+    fn migration_requires_manual_ownership_and_reports_conflict_paths() {
+        let mut states = [FileState::Manual; 5];
+        states[2] = FileState::Foreign;
+        let error = plan(Operation::MigrateManual, states, None, Some("1.0.0")).unwrap_err();
+        assert!(error.contains("autostart/090-retrotree"));
+        assert!(error.contains("no coincide con una plantilla reconocida"));
+        assert!(
+            plan(
+                Operation::MigrateManual,
+                [FileState::Missing; 5],
+                None,
+                Some("1.0.0"),
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn foreign_and_modified_are_rejected() {
         for state in [FileState::Foreign, FileState::Modified] {
             let mut files = [FileState::Owned; 5];
             files[2] = state;
-            assert!(plan(Operation::Uninstall, files, Some("1.0.0"), None, false).is_err());
+            assert!(plan(Operation::Uninstall, files, Some("1.0.0"), None).is_err());
         }
     }
     #[test]
     fn migration_and_downgrade_require_safe_choices() {
-        let files = [FileState::Manual; 5];
-        assert!(plan(Operation::Reinstall, files, None, Some("1.0.0"), false).is_err());
-        assert!(plan(Operation::Reinstall, files, None, Some("1.0.0"), true).is_ok());
-        assert!(plan(Operation::Uninstall, files, None, None, true).is_err());
+        let files = [
+            FileState::Manual,
+            FileState::Manual,
+            FileState::Manual,
+            FileState::Manual,
+            FileState::Missing,
+        ];
+        assert!(plan(Operation::Reinstall, files, None, Some("1.0.0")).is_err());
+        assert!(plan(Operation::MigrateManual, files, None, Some("1.0.0")).is_ok());
+        assert!(plan(Operation::Uninstall, files, None, None).is_err());
         assert!(
             plan(
                 Operation::Update,
                 [FileState::Owned; 5],
                 Some("2.0.0"),
                 Some("1.0.0"),
-                false
             )
             .is_err()
         );
@@ -188,33 +231,15 @@ mod tests {
     #[test]
     fn explicit_downgrade_requires_an_older_version() {
         let files = [FileState::Owned; 5];
-        assert!(
-            plan(
-                Operation::Downgrade,
-                files,
-                Some("2.0.0"),
-                Some("1.0.0"),
-                false
-            )
-            .is_ok()
-        );
-        assert!(
-            plan(
-                Operation::Downgrade,
-                files,
-                Some("2.0.0"),
-                Some("2.0.0"),
-                false
-            )
-            .is_err()
-        );
-        assert!(plan(Operation::Downgrade, files, None, Some("1.0.0"), false).is_err());
+        assert!(plan(Operation::Downgrade, files, Some("2.0.0"), Some("1.0.0"),).is_ok());
+        assert!(plan(Operation::Downgrade, files, Some("2.0.0"), Some("2.0.0"),).is_err());
+        assert!(plan(Operation::Downgrade, files, None, Some("1.0.0")).is_err());
     }
     #[test]
     fn uninstall_only_removes_owned_files() {
         let mut files = [FileState::Owned; 5];
         files[3] = FileState::Missing;
-        let changes = plan(Operation::Uninstall, files, Some("1.0.0"), None, false).unwrap();
+        let changes = plan(Operation::Uninstall, files, Some("1.0.0"), None).unwrap();
         assert_eq!(changes.len(), 4);
         assert!(!changes.contains(&Change::Remove(Component::ToolsLauncher)));
     }
