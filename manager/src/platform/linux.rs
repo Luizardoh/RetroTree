@@ -528,10 +528,8 @@ impl Installer for Rocknix {
             description
                 .push("Directorio retrotree: se conserva; no se borra recursivamente".into());
         }
-        if removed.is_empty() {
-            if cache.is_empty() && !cache_directory {
-                description.push("  ninguno".into());
-            }
+        if removed.is_empty() && cache.is_empty() && !cache_directory {
+            description.push("  ninguno".into());
         }
         description.push(
             "Conflictos: ninguno; los destinos coinciden con archivos ausentes o reconocidos"

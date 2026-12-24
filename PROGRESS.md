@@ -363,3 +363,9 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - `backups` ahora tiene el tipo explícito `Vec<String>` y las rutas de componentes se convierten a `String` al crearlas; los consumidores solo las leen para la vista previa. Se eliminó el punto y coma que hacía divergir el tipo de la rama de instalación del cálculo saturado de espacio.
 - La auditoría revisó la selección y validación de archivos de caché, conservación de preferencias/paquetes, rutas de respaldo, revisión de espacio y recuperación journalizada. No se identificó otro cambio funcional necesario. El módulo Linux de prueba de nombres exactos quedó al final del archivo.
 - Windows pasó fmt, Clippy con `-D warnings`, 111 pruebas y release, con dependencias offline/locked. Este host no puede compilar `manager/src/platform/linux.rs`; solo tiene `x86_64-pc-windows-msvc`. La compilación específica Linux/ARM64 queda pendiente del workflow.
+
+### Clippy de vista previa Linux del Manager
+
+- Se combinaron las condiciones de la línea que emitía «ninguno» mediante `removed.is_empty() && cache.is_empty() && !cache_directory`, conservando el mismo caso de salida.
+- Se revisaron las demás condiciones anidadas del backend. Las que tienen trabajo adicional dentro de la rama, retornos distintos o una operación que requiere la condición exterior no se pueden combinar sin reestructurar su flujo; no se detectó otro caso equivalente.
+- Validaciones locales Windows: fmt, Clippy, 111 pruebas y release, offline/locked. El código `cfg(target_os = "linux")` sigue pendiente de compilación Linux en CI.
