@@ -69,6 +69,15 @@ pub const MUTED: Color = Color::RGB(162, 176, 194);
 pub const WHITE: Color = Color::RGB(235, 241, 249);
 pub const ACCENT: Color = Color::RGB(103, 220, 211);
 pub const WARN: Color = Color::RGB(255, 197, 108);
+fn centered_square(r: BoxRect) -> BoxRect {
+    let diameter = r.w.min(r.h);
+    BoxRect {
+        x: r.x + ((r.w - diameter) / 2) as i32,
+        y: r.y + ((r.h - diameter) / 2) as i32,
+        w: diameter,
+        h: diameter,
+    }
+}
 pub fn fill(c: &mut Canvas<Window>, r: BoxRect, color: Color) -> Result<(), String> {
     if r.w == 0 || r.h == 0 {
         return Ok(());
@@ -134,26 +143,158 @@ impl<'a> Text<'a> {
         if r.w < 12 || r.h < 12 {
             return Ok(());
         }
-        let radius = r.w.min(r.h) as i32 / 2;
-        let cx = r.x + radius;
-        let cy = r.y + radius;
-        for dy in -radius..=radius {
-            let dx = ((radius * radius - dy * dy) as f64).sqrt() as i32;
-            c.set_draw_color(color);
-            c.draw_line((cx - dx, cy + dy), (cx + dx, cy + dy))?;
+        let square = centered_square(r);
+        let diameter = square.w as i32;
+        let x = square.x;
+        let y = square.y;
+        let cx = x as f32 + diameter as f32 / 2.0;
+        let cy = y as f32 + diameter as f32 / 2.0;
+        let radius = diameter as f32 / 2.0;
+        // Rasterize pixel coverage around the circle edge. The previous integer
+        // scanline used an inclusive radius and made even diameters asymmetric.
+        for py in y..y + diameter {
+            let dy = py as f32 + 0.5 - cy;
+            let extent = (radius * radius - dy * dy).max(0.0).sqrt();
+            let left = (cx - extent - 0.5).floor() as i32;
+            let right = (cx + extent + 0.5).ceil() as i32;
+            for px in left..right {
+                let dx = px as f32 + 0.5 - cx;
+                let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    c.set_draw_color(Color::RGB(
+                        (BG.r as f32 + (color.r as f32 - BG.r as f32) * coverage).round() as u8,
+                        (BG.g as f32 + (color.g as f32 - BG.g as f32) * coverage).round() as u8,
+                        (BG.b as f32 + (color.b as f32 - BG.b as f32) * coverage).round() as u8,
+                    ));
+                    c.draw_point((px, py))?;
+                }
+            }
         }
-        self.draw(
+        self.draw_centered(
             c,
             label,
             BoxRect {
-                x: r.x + 2,
-                y: r.y + 1,
-                w: r.w.min(r.h).saturating_sub(4),
-                h: r.h.saturating_sub(2),
+                x,
+                y,
+                w: diameter as u32,
+                h: diameter as u32,
             },
-            12,
+            diameter as u16,
             BG,
         )
+    }
+
+    /// Draw a single line centered in its box, fitting the font to both axes.
+    pub fn draw_centered(
+        &mut self,
+        c: &mut Canvas<Window>,
+        s: &str,
+        r: BoxRect,
+        size: u16,
+        color: Color,
+    ) -> Result<(), String> {
+        if r.w == 0 || r.h == 0 {
+            return Ok(());
+        }
+        let mut display = s.to_owned();
+        let mut size = size.min((r.h as f32 / 1.2) as u16).max(1);
+        let (_, mut ink_left, mut ink_right, mut ink_top, mut ink_bottom) =
+            self.ink_bounds(&display, size);
+        while size > 1 && (ink_right - ink_left > r.w as f32 || ink_bottom - ink_top > r.h as f32) {
+            size -= 1;
+            (_, ink_left, ink_right, ink_top, ink_bottom) = self.ink_bounds(&display, size);
+        }
+        if ink_right - ink_left > r.w as f32 {
+            let mut clipped = String::new();
+            for ch in display.chars().filter(|ch| !ch.is_control()) {
+                let mut candidate = clipped.clone();
+                candidate.push(ch);
+                candidate.push('…');
+                if self.measure(&candidate, 1) > r.w as f32 {
+                    break;
+                }
+                candidate.pop();
+                clipped = candidate;
+            }
+            clipped.push('…');
+            display = clipped;
+            size = 1;
+            (_, ink_left, ink_right, ink_top, ink_bottom) = self.ink_bounds(&display, size);
+        }
+        let origin_x = r.x as f32 + (r.w as f32 - (ink_right - ink_left)) / 2.0 - ink_left;
+        let baseline = r.y as f32 + (r.h as f32 - (ink_bottom - ink_top)) / 2.0 - ink_top;
+        let mut x = origin_x;
+        for ch in display.chars().filter(|ch| !ch.is_control()) {
+            let g = self.glyph(ch, size)?;
+            let (advance, gw, gh, xmin, ymin) = (g.advance, g.width, g.height, g.xmin, g.ymin);
+            let left = x.round() as i32 + xmin;
+            let top = baseline.round() as i32 - ymin - gh as i32;
+            let key = if self.font.lookup_glyph_index(ch) == 0 {
+                '\u{fffd}'
+            } else {
+                ch
+            };
+            if left >= r.x
+                && top >= r.y
+                && left + gw as i32 <= r.x + r.w as i32
+                && top + gh as i32 <= r.y + r.h as i32
+                && let Some(tex) = self
+                    .cache
+                    .get_mut(&(key, size))
+                    .and_then(|g| g.texture.as_mut())
+            {
+                tex.set_color_mod(color.r, color.g, color.b);
+                c.copy(tex, None, Rect::new(left, top, gw, gh))?;
+            }
+            x += advance;
+        }
+        Ok(())
+    }
+
+    fn measure(&self, s: &str, size: u16) -> f32 {
+        s.chars()
+            .filter(|ch| !ch.is_control())
+            .map(|ch| {
+                let key = if self.font.lookup_glyph_index(ch) == 0 {
+                    '\u{fffd}'
+                } else {
+                    ch
+                };
+                self.cache.get(&(key, size)).map_or_else(
+                    || self.font.metrics(key, size as f32).advance_width,
+                    |g| g.advance,
+                )
+            })
+            .sum()
+    }
+
+    fn ink_bounds(&self, s: &str, size: u16) -> (f32, f32, f32, f32, f32) {
+        let (mut advance, mut left, mut right, mut top, mut bottom) =
+            (0.0f32, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for ch in s.chars().filter(|ch| !ch.is_control()) {
+            let key = if self.font.lookup_glyph_index(ch) == 0 {
+                '\u{fffd}'
+            } else {
+                ch
+            };
+            let m = self.font.metrics(key, size as f32);
+            if m.width > 0 && m.height > 0 {
+                left = left.min(advance + m.xmin as f32);
+                right = right.max(advance + m.xmin as f32 + m.width as f32);
+                top = top.min(-m.ymin as f32 - m.height as f32);
+                bottom = bottom.max(-m.ymin as f32);
+            }
+            advance += m.advance_width;
+        }
+        if left == f32::MAX {
+            (0.0, 0.0, 0.0, 0.0, 0.0)
+        } else {
+            (advance, left, right, top, bottom)
+        }
+    }
+
+    pub fn measured_width(&self, s: &str, size: u16) -> u32 {
+        self.measure(s, size).ceil().max(0.0) as u32
     }
     fn glyph(&mut self, ch: char, size: u16) -> Result<&Glyph<'a>, String> {
         let ch = if self.font.lookup_glyph_index(ch) == 0 {
@@ -310,4 +451,43 @@ pub fn palette(root: u32, level: u8) -> Color {
         g.saturating_add(k),
         b.saturating_add(k),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoxRect, centered_square};
+
+    #[test]
+    fn controller_button_bounds_are_square_and_centered() {
+        let square = centered_square(BoxRect {
+            x: 7,
+            y: 11,
+            w: 28,
+            h: 20,
+        });
+        assert_eq!(
+            square,
+            BoxRect {
+                x: 11,
+                y: 11,
+                w: 20,
+                h: 20
+            }
+        );
+        let square = centered_square(BoxRect {
+            x: 0,
+            y: 0,
+            w: 21,
+            h: 20,
+        });
+        assert_eq!(
+            square,
+            BoxRect {
+                x: 0,
+                y: 0,
+                w: 20,
+                h: 20
+            }
+        );
+    }
 }

@@ -1336,21 +1336,25 @@ impl App {
         .enumerate()
         {
             let x = (i as u32 * cell + 4) as i32;
-            let key_w = (u32::from(f.font) * 4).min(cell.saturating_sub(8));
+            let key_size = f.font.min(12);
+            let key_w = t
+                .measured_width(key, key_size)
+                .saturating_add(12)
+                .min(cell.saturating_sub(30));
             if key_w >= 25 && fh >= 12 {
                 outline(c, rect(x, y + 1, key_w, fh - 2), MUTED)?;
-                t.draw(
+                t.draw_centered(
                     c,
                     key,
                     rect(x + 2, y + 1, key_w.saturating_sub(4), fh - 2),
-                    f.font.min(12),
+                    key_size,
                     WHITE,
                 )?;
                 t.draw(
                     c,
                     label,
                     rect(x + key_w as i32 + 3, y, cell.saturating_sub(key_w + 9), fh),
-                    f.font.min(12),
+                    key_size,
                     MUTED,
                 )?;
             }

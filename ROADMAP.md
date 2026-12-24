@@ -34,6 +34,12 @@ Métricas por tamaño de fixture (10k, 50k, 100k entradas, con distribución var
 
 ### Fase 4.1 — revisión de interfaz
 
+### M1.1 — renderer de controles de RetroTree
+
+- Corregir el centrado de A/B/X/Y con métricas reales de fontdue y rasterización uniforme de los cuatro círculos en el renderer usado por la herramienta RetroTree.
+- Centrar L1/R1, L2/R2, Start, Select y sus descripciones; ajustar el espacio según el texto medido para evitar recortes y preparar longitudes traducidas sin implementar internacionalización.
+- Validar capturas de RetroTree en 320×240, 640×480, 720×720 y 1280×720, con foco en 720×720. Este incremento afecta la herramienta RetroTree, no el layout del Manager.
+
 La validación inicial de fase 4 fue comunicada por el usuario en XF40H con AURKNIX. La fase 4.1 incorpora iconos, métricas de almacenamiento y mejoras de legibilidad. Sus cambios requieren una nueva validación física en la consola. La fase 5 permanece sin iniciar.
 
 ### Distribución mediante RetroTree Manager
