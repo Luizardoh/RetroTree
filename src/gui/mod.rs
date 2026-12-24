@@ -3,7 +3,9 @@ use retrotree::graphics as render;
 mod worker;
 
 use metrics::{Metric, Metrics};
-use render::{ACCENT, BG, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, outline, palette};
+use render::{
+    ACCENT, BG, IconName, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, outline, palette,
+};
 use retrotree::browser::{Browser, Tab};
 use retrotree::controller::{Direction as DigitalDirection, NavigationEdges};
 use retrotree::filesystem::cache::{Mode, Session};
@@ -57,20 +59,20 @@ enum Command {
     Exit,
 }
 impl Command {
-    fn icon(&self) -> &'static str {
+    fn icon(&self) -> IconName {
         match self {
-            Self::Status | Self::Info => "info",
-            Self::Sort => "list",
-            Self::Metric(_) => "storage",
-            Self::Open => "folder_open",
-            Self::Mark => "check_box_outline_blank",
-            Self::Verify(false) => "search",
-            Self::Verify(true) | Self::Rebuild => "refresh",
-            Self::Delete => "delete",
-            Self::Mode(_) => "settings",
-            Self::Reload | Self::Compact => "database",
-            Self::Cancel => "close",
-            Self::Exit => "arrow_back",
+            Self::Status | Self::Info => IconName::Info,
+            Self::Sort => IconName::List,
+            Self::Metric(_) => IconName::Storage,
+            Self::Open => IconName::FolderOpen,
+            Self::Mark => IconName::CheckBoxOutlineBlank,
+            Self::Verify(false) => IconName::Search,
+            Self::Verify(true) | Self::Rebuild => IconName::Refresh,
+            Self::Delete => IconName::Delete,
+            Self::Mode(_) => IconName::Settings,
+            Self::Reload | Self::Compact => IconName::Database,
+            Self::Cancel => IconName::Close,
+            Self::Exit => IconName::ArrowBack,
         }
     }
 }
@@ -186,11 +188,11 @@ fn kind(k: EntryKind) -> &'static str {
         EntryKind::Unknown => "Desconocido",
     }
 }
-fn icon_for(k: EntryKind) -> &'static str {
+fn icon_for(k: EntryKind) -> IconName {
     match k {
-        EntryKind::Directory => "folder",
-        EntryKind::File => "description",
-        _ => "warning",
+        EntryKind::Directory => IconName::Folder,
+        EntryKind::File => IconName::Description,
+        _ => IconName::Warning,
     }
 }
 fn physical(n: Option<u64>) -> String {
@@ -1179,9 +1181,9 @@ impl App {
             )?;
         }
         for (i, (tab, label, icon)) in [
-            (Tab::Map, "Mapa", "grid_view"),
-            (Tab::List, "Lista", "list"),
-            (Tab::Units, "Unidades", "storage"),
+            (Tab::Map, "Mapa", IconName::GridView),
+            (Tab::List, "Lista", IconName::List),
+            (Tab::Units, "Unidades", IconName::Storage),
         ]
         .iter()
         .enumerate()
@@ -1193,7 +1195,12 @@ impl App {
                 fill(c, rect(r.x, r.y + r.h as i32 - 2, r.w, 2), ACCENT)?;
             }
             let icon_size = (u32::from(f.font) + 2).min(r.h.saturating_sub(4));
-            t.icon(c, icon, rect(r.x + 5, r.y + 2, icon_size, icon_size), MUTED)?;
+            t.icon(
+                c,
+                *icon,
+                rect(r.x + 5, r.y + 2, icon_size, icon_size),
+                MUTED,
+            )?;
             t.draw(
                 c,
                 label,
@@ -1293,9 +1300,9 @@ impl App {
                     if r.w >= u32::from(f.font) * 4 && r.h >= u32::from(f.font) + 6 {
                         let size = (u32::from(f.font) + 2).min(24);
                         let icon = if other {
-                            "folder_copy"
+                            IconName::FolderCopy
                         } else if v.marked {
-                            "check_box"
+                            IconName::CheckBox
                         } else {
                             icon_for(v.kind)
                         };
@@ -1362,7 +1369,7 @@ impl App {
                     t.icon(
                         c,
                         if row.marked {
-                            "check"
+                            IconName::Check
                         } else {
                             icon_for(row.kind)
                         },
@@ -1402,7 +1409,12 @@ impl App {
                         outline(c, r, ACCENT)?;
                     }
                     let size = (u32::from(f.font) + 2).min(rh.saturating_sub(4));
-                    t.icon(c, "storage", rect(r.x + 4, r.y + 2, size, size), MUTED)?;
+                    t.icon(
+                        c,
+                        IconName::Storage,
+                        rect(r.x + 4, r.y + 2, size, size),
+                        MUTED,
+                    )?;
                     t.draw(
                         c,
                         &root.display().to_string(),
@@ -1596,7 +1608,7 @@ impl App {
             let icon_size = rh.saturating_sub(5).min(24);
             t.icon(
                 c,
-                "more_vert",
+                IconName::MoreVert,
                 rect(boxr.x + 5, boxr.y + 3, icon_size, icon_size),
                 ACCENT,
             )?;
@@ -2246,6 +2258,11 @@ mod tests {
                 .iter()
                 .any(|(_, command)| matches!(command, Command::Delete)),
             retrotree::storage::supports_safe_deletion()
+        );
+        assert!(
+            items
+                .iter()
+                .all(|(_, command)| render::icon_is_available(command.icon()))
         );
     }
     #[test]

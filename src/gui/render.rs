@@ -6,14 +6,112 @@ use sdl2::{
     render::{BlendMode, Canvas, Texture, TextureCreator},
     video::{Window, WindowContext},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod atlas {
     include!("../../assets/material-symbols/atlas.rs");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconName {
+    Folder,
+    FolderOpen,
+    Description,
+    FolderCopy,
+    GridView,
+    List,
+    Storage,
+    Refresh,
+    Database,
+    Settings,
+    Info,
+    CheckBox,
+    CheckBoxOutlineBlank,
+    Warning,
+    ArrowBack,
+    MoreVert,
+    Close,
+    Check,
+    Search,
+    Delete,
+}
+
+impl IconName {
+    pub const ALL: [Self; 20] = [
+        Self::Folder,
+        Self::FolderOpen,
+        Self::Description,
+        Self::FolderCopy,
+        Self::GridView,
+        Self::List,
+        Self::Storage,
+        Self::Refresh,
+        Self::Database,
+        Self::Settings,
+        Self::Info,
+        Self::CheckBox,
+        Self::CheckBoxOutlineBlank,
+        Self::Warning,
+        Self::ArrowBack,
+        Self::MoreVert,
+        Self::Close,
+        Self::Check,
+        Self::Search,
+        Self::Delete,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::FolderOpen => "folder_open",
+            Self::Description => "description",
+            Self::FolderCopy => "folder_copy",
+            Self::GridView => "grid_view",
+            Self::List => "list",
+            Self::Storage => "storage",
+            Self::Refresh => "refresh",
+            Self::Database => "database",
+            Self::Settings => "settings",
+            Self::Info => "info",
+            Self::CheckBox => "check_box",
+            Self::CheckBoxOutlineBlank => "check_box_outline_blank",
+            Self::Warning => "warning",
+            Self::ArrowBack => "arrow_back",
+            Self::MoreVert => "more_vert",
+            Self::Close => "close",
+            Self::Check => "check",
+            Self::Search => "search",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+fn atlas_index(name: &str) -> Option<usize> {
+    atlas::NAMES.iter().position(|&candidate| candidate == name)
+}
+
+pub fn icon_is_available(icon: IconName) -> bool {
+    atlas_index(icon.as_str()).is_some()
+}
+
+#[derive(Default)]
+struct IconResolver {
+    reported_missing: HashSet<String>,
+}
+
+impl IconResolver {
+    fn resolve(&mut self, name: &str) -> Option<usize> {
+        let icon = atlas_index(name);
+        if icon.is_none() && self.reported_missing.insert(name.to_owned()) {
+            eprintln!("Icono desconocido: {name}; se muestra el marcador de respaldo");
+        }
+        icon
+    }
+}
+
 struct Icons<'a> {
     texture: Texture<'a>,
+    resolver: IconResolver,
 }
 
 impl<'a> Icons<'a> {
@@ -30,13 +128,16 @@ impl<'a> Icons<'a> {
             .update(None, &rgba, atlas::WIDTH as usize * 4)
             .map_err(|e| e.to_string())?;
         texture.set_blend_mode(BlendMode::Blend);
-        Ok(Self { texture })
+        Ok(Self {
+            texture,
+            resolver: IconResolver::default(),
+        })
     }
 
     fn draw(
         &mut self,
         c: &mut Canvas<Window>,
-        name: &str,
+        name: IconName,
         r: BoxRect,
         color: Color,
     ) -> Result<(), String> {
@@ -44,8 +145,11 @@ impl<'a> Icons<'a> {
         if size < 12 {
             return Ok(());
         }
-        let Some(icon) = atlas::NAMES.iter().position(|&n| n == name) else {
-            return Err(format!("Icono desconocido: {name}"));
+        let Some(icon) = self.resolver.resolve(name.as_str()) else {
+            c.set_draw_color(color);
+            let fallback = centered_square(r);
+            c.draw_rect(Rect::new(fallback.x, fallback.y, fallback.w, fallback.h))?;
+            return Ok(());
         };
         let level = atlas::SIZES.iter().rposition(|&s| s <= size).unwrap_or(0);
         let (x, y, source_size) = atlas::CELLS[icon][level];
@@ -127,7 +231,7 @@ impl<'a> Text<'a> {
     pub fn icon(
         &mut self,
         c: &mut Canvas<Window>,
-        name: &str,
+        name: IconName,
         r: BoxRect,
         color: Color,
     ) -> Result<(), String> {
@@ -455,7 +559,7 @@ pub fn palette(root: u32, level: u8) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoxRect, centered_square};
+    use super::{BoxRect, IconName, IconResolver, atlas_index, centered_square};
 
     #[test]
     fn controller_button_bounds_are_square_and_centered() {
@@ -489,5 +593,24 @@ mod tests {
                 h: 20
             }
         );
+    }
+
+    #[test]
+    fn every_declared_icon_is_present_in_the_generated_atlas() {
+        for icon in IconName::ALL {
+            assert!(
+                atlas_index(icon.as_str()).is_some(),
+                "missing icon {}",
+                icon.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_icon_uses_fallback_and_is_reported_once() {
+        let mut resolver = IconResolver::default();
+        assert_eq!(resolver.resolve("fixture_missing_icon"), None);
+        assert_eq!(resolver.resolve("fixture_missing_icon"), None);
+        assert_eq!(resolver.reported_missing.len(), 1);
     }
 }

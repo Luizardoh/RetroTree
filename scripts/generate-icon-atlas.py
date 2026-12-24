@@ -10,7 +10,8 @@ from PIL import Image, __version__ as pillow_version
 ROOT = Path(__file__).resolve().parents[1] / "assets/material-symbols"
 NAMES = ("folder", "folder_open", "description", "folder_copy", "grid_view", "list",
          "storage", "refresh", "database", "settings", "info", "check_box",
-         "check_box_outline_blank", "warning", "arrow_back", "more_vert", "close", "check", "search")
+         "check_box_outline_blank", "warning", "arrow_back", "more_vert", "close", "check", "search",
+         "delete")
 SIZES = (12, 16)
 PADDING = 2
 COLS = 8
