@@ -357,3 +357,9 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - El workflow ARM64 detectó `clippy::items_after_test_module` porque `LinuxDirectory` y su implementación estaban después de `mod tests`. Se trasladó el bloque de pruebas íntegro al final de `src/storage/linux.rs`, sin cambiar pruebas, imports, atributos ni lógica de producción.
 - Se revisaron los módulos de pruebas en los archivos modificados durante fase 5. No se encontró otro bloque de pruebas seguido por elementos de producción; `browser.rs` solo tiene módulos de prueba consecutivos.
 - Windows pasó fmt, Clippy con `-D warnings` y `cargo test --workspace --all-targets --locked` (111 pruebas), todo offline. El target instalado sigue siendo solo `x86_64-pc-windows-msvc`, por lo que las pruebas bajo `cfg(target_os = "linux")` requieren el workflow Linux/ARM64.
+
+### Compilación de desinstalación del Manager en Linux
+
+- `backups` ahora tiene el tipo explícito `Vec<String>` y las rutas de componentes se convierten a `String` al crearlas; los consumidores solo las leen para la vista previa. Se eliminó el punto y coma que hacía divergir el tipo de la rama de instalación del cálculo saturado de espacio.
+- La auditoría revisó la selección y validación de archivos de caché, conservación de preferencias/paquetes, rutas de respaldo, revisión de espacio y recuperación journalizada. No se identificó otro cambio funcional necesario. El módulo Linux de prueba de nombres exactos quedó al final del archivo.
+- Windows pasó fmt, Clippy con `-D warnings`, 111 pruebas y release, con dependencias offline/locked. Este host no puede compilar `manager/src/platform/linux.rs`; solo tiene `x86_64-pc-windows-msvc`. La compilación específica Linux/ARM64 queda pendiente del workflow.

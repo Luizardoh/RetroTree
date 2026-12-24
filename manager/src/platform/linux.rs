@@ -150,26 +150,7 @@ fn recognized_cache_file(name: &str) -> bool {
         && key.bytes().all(|b| b.is_ascii_hexdigit())
         && matches!(suffix, "rtc" | "lock")
 }
-#[cfg(test)]
-mod cache_path_tests {
-    use super::recognized_cache_file;
 
-    #[test]
-    fn only_exact_analyzer_cache_names_are_eligible_for_removal() {
-        for name in ["rt-0123456789abcdef.rtc", "rt-0123456789abcdef.lock"] {
-            assert!(recognized_cache_file(name));
-        }
-        for name in [
-            "preferences.json",
-            "other.rtc",
-            "rt-0123456789abcdeg.rtc",
-            "rt-0123456789abcdef.backup",
-            "rt-0123456789abcdef.rtc/child",
-        ] {
-            assert!(!recognized_cache_file(name));
-        }
-    }
-}
 fn cache_files(d: &Disk) -> Result<Vec<(String, Vec<u8>)>> {
     let Some(dir) = d.cache_dir(false)? else {
         return Ok(Vec::new());
@@ -556,7 +537,7 @@ impl Installer for Rocknix {
             "Conflictos: ninguno; los destinos coinciden con archivos ausentes o reconocidos"
                 .into(),
         );
-        let mut backups: Vec<_> = changes
+        let mut backups: Vec<String> = changes
             .iter()
             .filter_map(|change| {
                 let component = match change {
@@ -566,7 +547,7 @@ impl Installer for Rocknix {
                     .iter()
                     .position(|candidate| *candidate == component)
                     .is_some_and(|index| states[index] != FileState::Missing))
-                .then_some(planning::relative_path(component))
+                .then_some(planning::relative_path(component).to_owned())
             })
             .collect();
         backups.extend(
@@ -741,7 +722,7 @@ impl Installer for Rocknix {
                     .map(|(_, b)| b.len() as u64)
                     .sum::<u64>()
             })
-            .saturating_add(128 * 1024 * 1024);
+            .saturating_add(128 * 1024 * 1024)
         };
         d.check_space(needed)?;
         report(Progress {
@@ -756,5 +737,26 @@ impl Installer for Rocknix {
         let _lock = d.lock()?;
         not_running(&d)?;
         journal::recover(&d)
+    }
+}
+
+#[cfg(test)]
+mod cache_path_tests {
+    use super::recognized_cache_file;
+
+    #[test]
+    fn only_exact_analyzer_cache_names_are_eligible_for_removal() {
+        for name in ["rt-0123456789abcdef.rtc", "rt-0123456789abcdef.lock"] {
+            assert!(recognized_cache_file(name));
+        }
+        for name in [
+            "preferences.json",
+            "other.rtc",
+            "rt-0123456789abcdeg.rtc",
+            "rt-0123456789abcdef.backup",
+            "rt-0123456789abcdef.rtc/child",
+        ] {
+            assert!(!recognized_cache_file(name));
+        }
     }
 }
