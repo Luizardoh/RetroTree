@@ -1,6 +1,6 @@
-use super::Rocknix;
+use super::{Rocknix, firmware};
 use crate::{
-    contracts::*,
+    contracts::{InstallationState, *},
     journal::{self, Part, Slot, Store},
     planning::{self, Change, FileState},
 };
@@ -37,16 +37,8 @@ impl Disk {
         if !cfg!(target_arch = "aarch64") {
             return Err("Se requiere ARM64".into());
         }
-        let release = std::fs::read_to_string("/etc/os-release")
-            .map_err(err)?
-            .to_lowercase();
-        let supported = release.lines().any(|s| {
-            matches!(
-                s.trim(),
-                "id=rocknix" | "id=\"rocknix\"" | "id=aurknix" | "id=\"aurknix\""
-            )
-        });
-        if !supported {
+        let release = std::fs::read_to_string("/etc/os-release").map_err(err)?;
+        if !firmware::is_rocknix_family(&release) {
             return Err("Firmware ROCKNIX/AURKNIX no identificado".into());
         }
         let storage = rfs::open("/storage", DIR, Mode::empty()).map_err(err)?;
@@ -236,12 +228,14 @@ fn snapshot(d: &Disk) -> Result<(Option<String>, [FileState; 5])> {
     let launcher = d.read(Slot::Part(Part::Launcher))?;
     let auto = d.read(Slot::Part(Part::Autostart))?;
     let tools = d.read(Slot::Part(Part::ToolsLauncher))?;
-    let manual = binary.as_ref().is_some_and(|b| b.starts_with(b"\x7fELF"))
-        && launcher.as_deref()
-            == Some(include_bytes!("../../../packaging/rocknix/RetroTree.sh").as_slice())
-        && auto.as_deref()
-            == Some(include_bytes!("../../../packaging/rocknix/090-retrotree").as_slice())
-        && (tools.is_none() || tools == launcher);
+    let manual = firmware::matches_manual_install(
+        binary.as_deref(),
+        launcher.as_deref(),
+        auto.as_deref(),
+        tools.as_deref(),
+        include_bytes!("../../../packaging/rocknix/RetroTree.sh"),
+        include_bytes!("../../../packaging/rocknix/090-retrotree"),
+    );
     for (i, bytes) in [binary, launcher, auto, tools].into_iter().enumerate() {
         if bytes.is_some() {
             states[i] = if manual {
@@ -299,14 +293,19 @@ impl Installer for Rocknix {
                 version: None,
                 managed: true,
                 recovery_pending: true,
+                state: InstallationState::RecoveryPending,
             });
         }
         let (version, states) = snapshot(&d)?;
+        let present = states.iter().any(|s| *s != FileState::Missing);
+        let managed = states[4] == FileState::Owned;
+        let state = firmware::installation_state(states);
         Ok(Installation {
-            present: states.iter().any(|s| *s != FileState::Missing),
+            present,
             version,
-            managed: states[4] == FileState::Owned,
+            managed,
             recovery_pending: journal::pending(&d)?,
+            state,
         })
     }
     fn preview(&self, op: Operation, pkg: Option<&VerifiedPackage>) -> Result<Preview> {

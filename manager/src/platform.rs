@@ -1,4 +1,7 @@
 //! ROCKNIX integration. Production writes use descriptor-relative Linux operations.
+#[cfg(any(target_os = "linux", test))]
+#[path = "platform/firmware.rs"]
+mod firmware;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(target_os = "linux"))]
@@ -13,6 +16,7 @@ impl Installer for Rocknix {
             version: None,
             managed: false,
             recovery_pending: false,
+            state: InstallationState::Indeterminate,
         })
     }
     fn preview(&self, _: Operation, _: Option<&VerifiedPackage>) -> Result<Preview> {

@@ -276,6 +276,18 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Windows con `CARGO_HOME=.cargo-home`: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` y `cargo test --offline --locked --workspace` pasaron. Se ejecutaron 86 pruebas.
 - La compilación Clippy nativa ARM64 debe repetirse en el workflow Experimental ROCKNIX ARM64. No se ha iniciado fase 5.
 
+### 2026-12-23 — Primera validación física del Manager
+
+- El usuario informó que el ZIP experimental ARM64 inicia desde Ports a 720 × 720 y reconoce aarch64 y Manager 0.1.0-alpha.1. No se probó la instalación mediante el Manager y la instalación manual existente permaneció intacta.
+- El firmware reporta `OS_NAME="ROCKNIX"` y `OS_BUILD="rocknix"`, sin `ID` ni `/etc/rocknix-release`. El detector anterior solo aceptaba líneas exactas `ID=rocknix` o `ID=aurknix`, así que `Disk::open` rechazaba el firmware antes de inspeccionar los archivos instalados. El mensaje de ausencia procedía del estado inicial tras fallar `inspect`, no de la falta de recibo.
+- Se amplió la detección a `ID`, `NAME`, `OS_NAME` y `OS_BUILD`, con valores entre comillas, comparación sin distinguir mayúsculas y sin evaluar código. La validación de arquitectura y capacidades de escritura continúa separada.
+- Se añadieron estados diferenciados para ausencia, instalación manual de versión desconocida, instalación administrada, instalación incompleta, estado indeterminado y recuperación pendiente. La versión manual no se deduce del paquete disponible. La migración conserva caché/preferencias, muestra los destinos transaccionales y bloquea archivos ajenos o modificados.
+- La pantalla informa red deshabilitada o conectividad aún no comprobada. Solo una consulta de versiones iniciada por el usuario activa los estados de consulta, conexión disponible o error. No hay sondeo en segundo plano.
+- Fixture de `/etc/os-release` real y pruebas de identificadores estándar/alternativos, derivado, firmware desconocido, entradas que parecen código, clasificación de instalación manual/administrada/incompleta, objetivos de migración y estados de conectividad añadidos.
+- Windows con `CARGO_HOME=.cargo-home`: `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace` (91 pruebas) y `cargo build --offline --locked --workspace --release` pasaron.
+- Solo está instalado `x86_64-pc-windows-msvc`; no se descargó el target ARM64. El workflow Experimental ROCKNIX ARM64 debe repetir Clippy y las pruebas condicionales de Linux.
+- Validar de nuevo en ARM64 el reconocimiento del firmware, la detección manual y la vista previa de migración antes de probar cualquier instalación. M1/M2 siguen abiertas. Sin push, releases ni fase 5.
+
 ### Regresión de navegación y paquetes locales en XF40H — 2026-12-23
 
 - La primera prueba física del Manager confirmó el D-Pad y la detección del paquete Alpha, pero el stick izquierdo no generaba navegación. Se añadió entrada digital desde los ejes normalizados LeftX/LeftY de SDL GameController. Se aplican activación 16.000 y liberación 12.000, sin índices específicos del dispositivo ni acciones para stick derecho.
@@ -283,3 +295,4 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La opción de limpieza se denomina «Limpiar descargas incompletas». El inventario ya verifica cada paquete antes de habilitar su uso y muestra el resultado; la documentación ahora diferencia detección de validación completa.
 - La limpieza revisada opera solo sobre temporales de descarga con marcador propio válido y antigüedad mínima de 24 horas. No incluye paquetes completos ni archivos del analizador.
 - Windows, Cargo 1.97.1: Clippy offline/locked pasó con `-D warnings`; cargo test offline/locked pasó con 90 pruebas. `cargo fmt --all -- --check` detectó formato pendiente en cambios existentes de `manager/src/platform/firmware.rs` y `manager/src/platform/linux.rs`, además del archivo de entrada modificado. Se formateó únicamente `manager/src/main.rs` para preservar los cambios locales de plataforma.
+- Pendiente: repetir prueba física de navegación en XF40H y validar allí la limpieza de temporales con datos de prueba.

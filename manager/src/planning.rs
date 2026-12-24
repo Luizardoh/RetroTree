@@ -136,6 +136,31 @@ mod tests {
         );
     }
     #[test]
+    fn manual_migration_only_writes_fixed_managed_paths() {
+        let changes = plan(
+            Operation::Reinstall,
+            [
+                FileState::Manual,
+                FileState::Manual,
+                FileState::Manual,
+                FileState::Manual,
+                FileState::Missing,
+            ],
+            None,
+            Some("1.0.0"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(changes.len(), COMPONENTS.len());
+        assert!(changes.iter().all(|change| match change {
+            Change::Write(component) => {
+                let path = relative_path(*component);
+                !path.contains("cache") && !path.contains("preferences")
+            }
+            Change::Remove(_) => false,
+        }));
+    }
+    #[test]
     fn foreign_and_modified_are_rejected() {
         for state in [FileState::Foreign, FileState::Modified] {
             let mut files = [FileState::Owned; 5];

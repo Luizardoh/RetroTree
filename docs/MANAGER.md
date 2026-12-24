@@ -4,6 +4,18 @@
 
 M1 y M2 permanecen abiertos. El código incluye el gestor SDL2, validación de paquetes TAR.GZ, planificación, diario persistente para Linux, preferencias JSON y el adaptador HTTPS de GitHub Releases. El empaquetador genera ZIP offline y online a partir de ejecutables ARM64 verificados. No se ha generado un ZIP instalable real ni se ha compilado el adaptador Linux en esta sesión.
 
+## Primera validación física en XF40H
+
+El usuario informó que la primera distribución experimental ARM64 arrancó desde Ports y renderizó correctamente a 720 × 720. El Manager identificó `aarch64` y la versión `0.1.0-alpha.1`. No se intentó instalar desde el Manager. La instalación manual anterior y su caché permanecieron intactas.
+
+El `/etc/os-release` observado contiene `OS_NAME="ROCKNIX"` y `OS_BUILD="rocknix"`, además de `OS_VERSION="20260809"`. No contiene el campo estándar `ID` ni existe `/etc/rocknix-release`. El detector previo solo comparaba líneas `ID=rocknix` o `ID=aurknix` completas. Por eso rechazó ese firmware antes de abrir `/storage/.config` o inspeccionar componentes. El mensaje «RetroTree sin instalar» fue el valor inicial de la UI después de fallar la inspección. La falta de recibo por sí sola no explica ese mensaje porque la detección de archivos manuales no llegó a ejecutarse.
+
+El detector ahora lee asignaciones de texto sin interpretarlas como shell y reconoce tokens `rocknix` y `aurknix` en `ID`, `NAME`, `OS_NAME` y `OS_BUILD`, sin atarse a una organización, versión o dispositivo. La comprobación ARM64 y las capacidades de los directorios requeridos siguen siendo requisitos independientes para operar. La ausencia de recibo se clasifica como instalación manual de versión desconocida solo cuando coinciden el ejecutable ELF, las plantillas de lanzador y autostart, y el módulo Tools existente. Archivos parciales o ajenos quedan como instalación incompleta. No se infiere la versión del ejecutable manual.
+
+La migración manual sigue requiriendo vista previa y confirmación explícita. La transacción respalda los destinos administrados antes de sustituirlos y conserva caché y preferencias porque no son destinos de escritura. Un componente ajeno o modificado bloquea la operación. El autostart `090-retrotree` permanece en el conjunto transaccional para restaurar el lanzador Tools con el mecanismo probado. La migración no se ha ensayado en la XF40H.
+
+La pantalla de red ya indica «Red deshabilitada» cuando esa preferencia está apagada. Al habilitarla informa «Conectividad no comprobada» hasta que el usuario consulta versiones. Esa acción muestra consulta, conexión disponible o error. No se realizan sondeos automáticos.
+
 La resolución de Cargo se completó desde PowerShell local. `cargo fetch --locked` y `cargo fetch --offline --locked` terminaron correctamente. La caché privada está en `G:\Git\RetroTree\.cargo-home` y está excluida de Git mediante `/.cargo-home/`. El error anterior de conexión a index.crates.io:443 correspondía al entorno restringido y ya no bloquea las comprobaciones offline.
 
 ## Verificación de dependencias
@@ -51,6 +63,8 @@ La eliminación real de paquetes está deshabilitada en Windows hasta validar su
 ## Comprobaciones realizadas
 
 Windows x64, Rust/Cargo 1.97.1, caché privada. Pasaron `cargo check --offline --locked --workspace`, `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` y `cargo test --offline --locked --workspace` con 86 pruebas. También pasaron el build release y el smoke SDL dummy en cuatro resoluciones. Las pruebas de paquetes usan fixtures temporales. El empaquetador se probó con cabeceras ELF sintéticas y se comprobaron ambos ZIP, TAR.GZ, registro, manifiesto y hashes. Esa prueba no produce un instalable real.
+
+La regresión de detección incluye el texto real proporcionado para `/etc/os-release`, identificadores estándar y alternativos, derivados, firmware desconocido, entradas que parecen código shell, clasificación de instalación manual sin recibo, administrada e incompleta, planificación de migración y etiquetas de conectividad. En Windows pasaron fmt, check, Clippy con advertencias como errores, 91 pruebas y build release, todo offline con `.cargo-home`. Solo está instalado `x86_64-pc-windows-msvc`. El adaptador Linux y la migración aún requieren repetición en ARM64. La detección manual en la consola debe confirmarse con las plantillas observadas allí.
 
 ## Distribución experimental
 

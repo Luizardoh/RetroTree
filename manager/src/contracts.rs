@@ -84,12 +84,23 @@ pub struct LocalInventory {
     pub abandoned: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallationState {
+    NotInstalled,
+    ManualUnknownVersion,
+    ManualKnownVersion,
+    Managed,
+    Incomplete,
+    Indeterminate,
+    RecoveryPending,
+}
 #[derive(Clone, Debug)]
 pub struct Installation {
     pub present: bool,
     pub version: Option<String>,
     pub managed: bool,
     pub recovery_pending: bool,
+    pub state: InstallationState,
 }
 #[derive(Clone, Debug)]
 pub struct Preview {

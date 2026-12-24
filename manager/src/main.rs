@@ -65,11 +65,31 @@ enum Response {
     Done(Result<()>, Option<String>),
     Inventory(Result<LocalInventory>),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetworkStatus {
+    Disabled,
+    NotChecked,
+    Checking,
+    Available,
+    Error,
+}
+fn network_label(online: bool, status: NetworkStatus) -> &'static str {
+    if !online {
+        return "Red deshabilitada";
+    }
+    match status {
+        NetworkStatus::Disabled | NetworkStatus::NotChecked => "Conectividad no comprobada",
+        NetworkStatus::Checking => "Consultando GitHub",
+        NetworkStatus::Available => "Conexión disponible",
+        NetworkStatus::Error => "Error de conexión",
+    }
+}
 struct App {
     backend: Arc<dyn Backend>,
     installation: Installation,
     channel: Channel,
     online: bool,
+    network_status: NetworkStatus,
     retention: Retention,
     selected: usize,
     dialog: Option<Dialog>,
@@ -103,9 +123,11 @@ impl App {
                 version: None,
                 managed: false,
                 recovery_pending: false,
+                state: InstallationState::Indeterminate,
             },
             channel: Channel::Alpha,
             online: false,
+            network_status: NetworkStatus::Disabled,
             retention: Retention::default(),
             selected: 0,
             dialog: None,
@@ -174,6 +196,11 @@ impl App {
                     if let Ok(p) = &prefs {
                         self.channel = p.channel.clone();
                         self.online = p.online;
+                        self.network_status = if p.online {
+                            NetworkStatus::NotChecked
+                        } else {
+                            NetworkStatus::Disabled
+                        };
                         self.retention = p.retention;
                     }
                     match state {
@@ -202,8 +229,16 @@ impl App {
                     self.scroll = 0;
                     self.dialog = Some(Dialog::Local(inventory));
                 }
-                Response::Packages(Err(e)) => self.message(e),
+                Response::Packages(Err(e)) => {
+                    if self.online {
+                        self.network_status = NetworkStatus::Error;
+                    }
+                    self.message(e)
+                }
                 Response::Packages(Ok(mut packages)) => {
+                    if self.online {
+                        self.network_status = NetworkStatus::Available;
+                    }
                     packages.retain(|p| semver::Version::parse(&p.version).is_ok());
                     if packages.is_empty() {
                         self.message("No hay paquetes compatibles".into());
@@ -323,6 +358,11 @@ impl App {
             Item::Versions => {
                 let channel = self.channel.clone();
                 let online = self.online;
+                self.network_status = if online {
+                    NetworkStatus::Checking
+                } else {
+                    NetworkStatus::Disabled
+                };
                 self.start(move |backend, cancel, _| {
                     let result = (|| {
                         let mut packages = backend.local(&channel)?;
@@ -455,6 +495,11 @@ impl App {
                             };
                         } else if self.scroll == 1 {
                             self.online = !self.online;
+                            self.network_status = if self.online {
+                                NetworkStatus::NotChecked
+                            } else {
+                                NetworkStatus::Disabled
+                            };
                         } else {
                             self.retention = match self.retention {
                                 Retention::All => Retention::TwoNewest,
@@ -743,20 +788,26 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
         } else {
             "sin instalar"
         });
+    let installation_label = match app.installation.state {
+        InstallationState::NotInstalled => "Sin instalar",
+        InstallationState::ManualUnknownVersion => "Instalación manual · versión desconocida",
+        InstallationState::ManualKnownVersion => "Instalación manual",
+        InstallationState::Managed => "Instalación administrada",
+        InstallationState::Incomplete => "Instalación incompleta o dañada",
+        InstallationState::Indeterminate => "Estado de instalación indeterminado",
+        InstallationState::RecoveryPending => "Recuperación pendiente",
+    };
     let status = [
         format!(
-            "Gestor {} · RetroTree {}",
+            "Gestor {} · RetroTree {} · {}",
             env!("CARGO_PKG_VERSION"),
-            version
+            version,
+            installation_label
         ),
         format!(
             "Canal {:?} · {} · {}",
             app.channel,
-            if app.online {
-                "Red habilitada"
-            } else {
-                "Sin conexión"
-            },
+            network_label(app.online, app.network_status),
             std::env::consts::ARCH
         ),
         if app.demo {
@@ -1141,12 +1192,36 @@ mod tests {
         assert_eq!(edges.axis(7, Axis::RightX, 32_767), None);
     }
     #[test]
+    fn network_status_distinguishes_disabled_and_unchecked() {
+        assert_eq!(
+            network_label(false, NetworkStatus::Disabled),
+            "Red deshabilitada"
+        );
+        assert_eq!(
+            network_label(true, NetworkStatus::NotChecked),
+            "Conectividad no comprobada"
+        );
+        assert_eq!(
+            network_label(true, NetworkStatus::Checking),
+            "Consultando GitHub"
+        );
+        assert_eq!(
+            network_label(true, NetworkStatus::Available),
+            "Conexión disponible"
+        );
+        assert_eq!(
+            network_label(true, NetworkStatus::Error),
+            "Error de conexión"
+        );
+    }
+    #[test]
     fn local_version_actions_distinguish_downgrade() {
         let installed = Installation {
             present: true,
             version: Some("2.0.0".into()),
             managed: true,
             recovery_pending: false,
+            state: InstallationState::Managed,
         };
         let p = Package {
             id: "fixture".into(),

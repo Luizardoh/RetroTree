@@ -102,6 +102,11 @@ impl Installer for Demo {
             version: present.then(|| "0.1.0-alpha.1".into()),
             managed: present,
             recovery_pending: false,
+            state: if present {
+                InstallationState::Managed
+            } else {
+                InstallationState::NotInstalled
+            },
         })
     }
     fn preview(&self, operation: Operation, package: Option<&VerifiedPackage>) -> Result<Preview> {
