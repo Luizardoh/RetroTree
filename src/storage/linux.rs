@@ -118,8 +118,8 @@ impl LinuxStorage {
                 "link or special file",
             ));
         }
-        if let Some(target) = expected {
-            if target.kind != kind
+        if let Some(target) = expected
+            && (target.kind != kind
                 || target.identity.is_some_and(|identity| {
                     identity
                         != FileIdentity {
@@ -129,10 +129,9 @@ impl LinuxStorage {
                 })
                 || target
                     .modified_ns
-                    .is_some_and(|time| time != modified_ns(&before))
-            {
-                return Err(io::Error::other("target changed since index observation"));
-            }
+                    .is_some_and(|time| time != modified_ns(&before)))
+        {
+            return Err(io::Error::other("target changed since index observation"));
         }
         if kind == EntryKind::File {
             let current = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -279,7 +278,7 @@ fn modified_ns(stat: &rustix::fs::Stat) -> u64 {
     u64::try_from(stat.st_mtime)
         .ok()
         .and_then(|s| s.checked_mul(1_000_000_000))
-        .and_then(|s| s.checked_add(u64::try_from(stat.st_mtime_nsec).unwrap_or(0)))
+        .and_then(|s| s.checked_add(widen_unsigned(stat.st_mtime_nsec)))
         .unwrap_or(0)
 }
 
