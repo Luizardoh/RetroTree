@@ -14,6 +14,10 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
 | 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
 
+### Fase 5.1 — refinamiento de Smart, navegación y versión alpha.2
+
+Implementa verificación incremental condicionada por diferencias observables al abrir una caché Smart, actualización superficial manual, navegación compartida D-Pad/stick izquierdo, jerarquía de etiquetas del treemap y resaltado segmentado de ruta. RetroTree pasa a `0.1.0-alpha.2`; Manager sigue en `0.1.0-alpha.1`. La validación Windows local no sustituye el paquete ni las pruebas físicas ARM64, que siguen pendientes.
+
 ### Gates de aprobación
 - G1: SDL2 en Windows. Si falla bundled por dependencia CMake, investigar alternativas (biblioteca compilada o toolchain compatible) y explicar antes de instalar o cambiar versiones.
 - G2: backend integra datos de prueba; tests de tamaño lógico/asignado y frescura definidos, resultados correctos.

@@ -125,7 +125,110 @@ pub struct Session {
     poisoned: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SmartRefreshStats {
+    pub directories_checked: u64,
+    pub entries_checked: u64,
+    pub directories_changed: u64,
+    pub written_bytes: u64,
+}
+
 impl Session {
+    /// Reconcile the authorized root and only descend into directories whose
+    /// observed identity or modification time changed. New directories are
+    /// scanned recursively so their initial subtree is immediately usable.
+    pub fn smart_refresh(
+        &mut self,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<SmartRefreshStats> {
+        let mut stats = SmartRefreshStats::default();
+        let mut pending = vec![(PathBuf::new(), false)];
+        let mut visited = std::collections::HashSet::new();
+        while let Some((path, recursive_new)) = pending.pop() {
+            if cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            if !visited.insert(path.clone()) {
+                continue;
+            }
+            if recursive_new {
+                let before = self.written_bytes;
+                self.update(&path, true, cancel, progress)?;
+                stats.entries_checked = stats.entries_checked.saturating_add(self.consulted);
+                let scanned = progress.lock().unwrap_or_else(|e| e.into_inner());
+                stats.directories_checked = stats
+                    .directories_checked
+                    .saturating_add(scanned.directories);
+                stats.written_bytes = stats
+                    .written_bytes
+                    .saturating_add(self.written_bytes.saturating_sub(before));
+                stats.directories_changed += 1;
+                continue;
+            }
+            let adapter = storage::open_root(&self.scope.logical_root)?;
+            let stamp = adapter
+                .directory_stamp(&path)?
+                .ok_or_else(|| io::Error::other("sin marca segura del directorio"))?;
+            let mut reader = adapter.open_directory(&path)?;
+            let mut current = Vec::new();
+            while let Some(entry) = reader.next_entry()? {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                current.push(normalized(entry));
+            }
+            if adapter.directory_stamp(&path)? != Some(stamp) {
+                return Err(io::Error::other("el directorio cambió durante la lectura"));
+            }
+            stats.directories_checked = stats.directories_checked.saturating_add(1);
+            stats.entries_checked = stats.entries_checked.saturating_add(current.len() as u64);
+            let mut old = self.index.listing(&path)?;
+            old.iter_mut()
+                .for_each(|entry| *entry = normalized(entry.clone()));
+            current.sort_by(|a, b| a.name.cmp(&b.name));
+            old.sort_by(|a, b| a.name.cmp(&b.name));
+            if current == old {
+                continue;
+            }
+            let old_by_name: HashMap<_, _> = old.iter().map(|entry| (&entry.name, entry)).collect();
+            let mut changed_dirs = Vec::new();
+            let mut new_dirs = Vec::new();
+            for entry in &current {
+                if entry.kind != storage::EntryKind::Directory {
+                    continue;
+                }
+                match old_by_name.get(&entry.name) {
+                    Some(previous)
+                        if previous.kind == storage::EntryKind::Directory
+                            && (previous.identity != entry.identity
+                                || previous.modified_ns != entry.modified_ns) =>
+                    {
+                        changed_dirs.push(path.join(&entry.name));
+                    }
+                    None => new_dirs.push(path.join(&entry.name)),
+                    Some(previous) if previous.kind != storage::EntryKind::Directory => {
+                        new_dirs.push(path.join(&entry.name));
+                    }
+                    _ => {}
+                }
+            }
+            let before = self.written_bytes;
+            self.update(&path, false, cancel, progress)?;
+            stats.written_bytes = stats
+                .written_bytes
+                .saturating_add(self.written_bytes.saturating_sub(before));
+            stats.directories_changed = stats.directories_changed.saturating_add(1);
+            for child in new_dirs {
+                pending.push((child, true));
+            }
+            for child in changed_dirs {
+                pending.push((child, false));
+            }
+        }
+        Ok(stats)
+    }
+
     /// Replace the base and journal using the existing index. No filesystem scan.
     /// A failed or cancelled save leaves the previous cache in place.
     pub fn compact(&mut self, cancel: &AtomicBool) -> io::Result<()> {
@@ -825,6 +928,96 @@ mod tests {
         let reopened = open(&root, &cache_path, false, &cancel, &progress).unwrap();
         assert!(!reopened.index.nodes()[reopened.index.find(branch).unwrap() as usize].complete);
         drop(reopened);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_refresh_skips_unchanged_branches_and_reconciles_changed_directory() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-refresh-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::create_dir_all(root.join("unchanged")).unwrap();
+        fs::write(root.join("unchanged/old.rom"), b"old").unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(root.join("empty/new.rom"), b"new bytes").unwrap();
+        let stats = session.smart_refresh(&cancel, &progress).unwrap();
+        assert_eq!(stats.directories_checked, 2);
+        assert_eq!(stats.entries_checked, 3);
+        assert!(stats.written_bytes > 0);
+        assert_eq!(session.index.nodes()[0].logical, 12);
+        assert!(session.index.find(Path::new("empty/new.rom")).is_some());
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_refresh_without_detectable_changes_does_not_write_cache() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-unchanged-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("stable.rom"), b"stable").unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        let old_size = fs::metadata(&session.path).unwrap().len();
+        let stats = session.smart_refresh(&cancel, &progress).unwrap();
+        let new_size = fs::metadata(&session.path).unwrap().len();
+        assert_eq!(stats.directories_checked, 1);
+        assert_eq!(stats.entries_checked, 1);
+        assert_eq!(stats.written_bytes, 0);
+        assert_eq!(old_size, new_size);
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_refresh_recursively_indexes_new_directories() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-new-tree-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        fs::create_dir_all(root.join("added/nested")).unwrap();
+        fs::write(root.join("added/nested/new.rom"), b"new tree").unwrap();
+        let stats = session.smart_refresh(&cancel, &progress).unwrap();
+        assert!(
+            session
+                .index
+                .find(Path::new("added/nested/new.rom"))
+                .is_some()
+        );
+        assert_eq!(session.index.nodes()[0].logical, 8);
+        assert!(stats.directories_checked >= 3);
+        assert!(stats.entries_checked >= 3);
+        drop(session);
         let _ = fs::remove_dir_all(dir);
     }
 

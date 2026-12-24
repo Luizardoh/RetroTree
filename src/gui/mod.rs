@@ -5,6 +5,7 @@ mod worker;
 use metrics::{Metric, Metrics};
 use render::{ACCENT, BG, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, outline, palette};
 use retrotree::browser::{Browser, Tab};
+use retrotree::controller::{Direction as DigitalDirection, NavigationEdges};
 use retrotree::filesystem::cache::{Mode, Session};
 use retrotree::filesystem::index::NodeId;
 use retrotree::storage::{DeleteTarget, EntryKind};
@@ -215,6 +216,7 @@ struct App {
     capacity: Option<(u64, u64)>,
     session: Option<Session>,
     worker: Option<Worker>,
+    startup_cache_check: bool,
     browser: Browser,
     mode: Mode,
     scene: Scene,
@@ -247,6 +249,7 @@ impl App {
             roots: Vec::new(),
             session: None,
             worker: None,
+            startup_cache_check: false,
             capacity: None,
             browser: Browser::default(),
             mode: Mode::Smart,
@@ -289,9 +292,13 @@ impl App {
             Job::Open(_, false) => "Cargando o escaneando…",
             Job::Update(_, true) => "Actualizando índice…",
             Job::Update(_, false) => "Comprobando cambios…",
+            Job::SmartRefresh => "Verificando cambios detectables…",
             Job::Delete(_) => "Eliminando…",
             Job::Compact => "Compactando caché…",
         };
+        if matches!(job, Job::Open(_, _)) {
+            self.startup_cache_check = true;
+        }
         self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact | Job::Delete(..)) {
             self.session.as_ref().map(|s| {
                 self.browser.checkpoint(
@@ -328,6 +335,7 @@ impl App {
     fn poll(&mut self) {
         let result = self.worker.as_mut().and_then(Worker::poll);
         if let Some(result) = result {
+            let check_cache = std::mem::take(&mut self.startup_cache_check);
             self.worker = None;
             self.session = result.session;
             self.roots = result.roots;
@@ -345,6 +353,15 @@ impl App {
             .unwrap_or_else(|| "Operación completada".into());
             if result.operation_cancelled {
                 self.message = "Cancelada; los elementos ya eliminados son permanentes".into();
+            }
+            if let Some(stats) = result.smart_stats {
+                self.message = format!(
+                    "Verificación inteligente: {} directorios · {} entradas · {} ms · {} escritos",
+                    stats.directories_checked,
+                    stats.entries_checked,
+                    self.started.elapsed().as_millis(),
+                    format_size(u128::from(stats.written_bytes)),
+                );
             }
             if !result.operation_errors.is_empty() {
                 self.notice = Some(
@@ -390,6 +407,17 @@ impl App {
                 self.row = 0;
             }
             self.dirty = true;
+            if check_cache
+                && self.mode == Mode::Smart
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.origin == retrotree::filesystem::cache::Origin::Cache)
+                && self.notice.is_none()
+            {
+                self.rebuild_scene();
+                self.start(Job::SmartRefresh);
+            }
             if self.closing {
                 self.running = false;
             }
@@ -658,8 +686,8 @@ impl App {
             ("Ordenar por nombre/tamaño".into(), Command::Sort),
             ("Abrir".into(), Command::Open),
             ("Marcar / desmarcar".into(), Command::Mark),
-            ("Verificar".into(), Command::Verify(false)),
-            ("Actualizar directorio".into(), Command::Verify(true)),
+            ("Actualizar superficialmente".into(), Command::Verify(false)),
+            ("Reescanear directorio".into(), Command::Verify(true)),
         ];
         if retrotree::storage::supports_safe_deletion() {
             items.push(("Eliminar…".into(), Command::Delete));
@@ -1116,10 +1144,15 @@ impl App {
                     .into_owned()
             })
             .unwrap_or_else(|| "Sin unidad".into());
+        let title_width = if self.width < 500 {
+            self.width.saturating_sub(12)
+        } else {
+            240
+        };
         t.draw(
             c,
-            "RetroTree",
-            rect(6, 0, 80, f.header.h),
+            concat!("RetroTree ", env!("CARGO_PKG_VERSION")),
+            rect(6, 0, title_width, f.header.h),
             f.font + 1,
             ACCENT,
         )?;
@@ -1136,13 +1169,15 @@ impl App {
         } else {
             active
         };
-        t.draw(
-            c,
-            &active,
-            rect(90, 0, self.width.saturating_sub(96), f.header.h),
-            f.font,
-            MUTED,
-        )?;
+        if self.width >= 500 {
+            t.draw(
+                c,
+                &active,
+                rect(246, 0, self.width.saturating_sub(252), f.header.h),
+                f.font,
+                MUTED,
+            )?;
+        }
         for (i, (tab, label, icon)) in [
             (Tab::Map, "Mapa", "grid_view"),
             (Tab::List, "Lista", "list"),
@@ -1283,7 +1318,11 @@ impl App {
                                 u32::from(f.font) + 2,
                             ),
                             f.font,
-                            WHITE,
+                            if other || v.block.level == 0 {
+                                WHITE
+                            } else {
+                                Color::RGB(201, 207, 212)
+                            },
                         )?;
                     }
                     if v.marked {
@@ -1393,13 +1432,34 @@ impl App {
             .rev()
             .enumerate()
         {
-            t.draw(
-                c,
-                s,
-                line(f.detail, i as u32),
-                f.font,
-                if i == 0 { WHITE } else { MUTED },
-            )?;
+            let r = line(f.detail, i as u32);
+            if i == 2
+                && let Some(Target::Node(id)) = &self.browser.focus
+                && let Some(session) = &self.session
+                && let Some((parent, leaf)) = s.rsplit_once(['/', '\\'])
+            {
+                let leaf_width = t.measured_width(leaf, f.font).min(r.w);
+                let parent_width = r.w.saturating_sub(leaf_width);
+                let marked = self
+                    .browser
+                    .marks
+                    .contains(&session.index.relative_path(*id));
+                let parent = short_path(parent, parent_width, f.font);
+                t.draw(c, &parent, rect(r.x, r.y, parent_width, r.h), f.font, MUTED)?;
+                t.draw(
+                    c,
+                    leaf,
+                    rect(r.x + parent_width as i32, r.y, leaf_width, r.h),
+                    f.font,
+                    if marked {
+                        WARN
+                    } else {
+                        Color::RGB(106, 204, 126)
+                    },
+                )?;
+            } else {
+                t.draw(c, s, r, f.font, if i == 0 { WHITE } else { MUTED })?;
+            }
         }
         let footer = if let Some(w) = &self.worker {
             let p = w.progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -1566,6 +1626,15 @@ impl App {
                 if let Modal::Menu(_, items, _) = modal {
                     let icon = items[start + j].1.icon();
                     t.icon(c, icon, rect(r.x + 3, r.y + 2, icon_size, icon_size), MUTED)?;
+                    let text_color = if let Modal::Menu(_, items, _) = modal {
+                        match &items[start + j].1 {
+                            Command::Mode(mode) if *mode == self.mode => ACCENT,
+                            Command::Mode(_) => Color::RGB(106, 204, 126),
+                            _ => WHITE,
+                        }
+                    } else {
+                        WHITE
+                    };
                     t.draw(
                         c,
                         s,
@@ -1576,7 +1645,7 @@ impl App {
                             r.h,
                         ),
                         f.font,
-                        WHITE,
+                        text_color,
                     )?;
                 } else {
                     t.draw(c, s, r, f.font, WHITE)?;
@@ -1672,6 +1741,7 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let interval = Duration::from_micros(1_000_000 / fps);
     let mut redraw = true;
     let mut triggers = TriggerEdges::default();
+    let mut navigation = NavigationEdges::default();
     let mut smoke_step = 0usize;
     let mut smoke_exercised = false;
     let mut sample = Vec::new();
@@ -1702,9 +1772,43 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                         app.action(a);
                     }
                 }
-                Event::ControllerButtonDown { button: b, .. } => {
-                    if let Some(a) = button(b) {
+                Event::ControllerButtonDown {
+                    which, button: b, ..
+                } => {
+                    let directional = match b {
+                        Button::DPadUp => Some(DigitalDirection::Up),
+                        Button::DPadDown => Some(DigitalDirection::Down),
+                        Button::DPadLeft => Some(DigitalDirection::Left),
+                        Button::DPadRight => Some(DigitalDirection::Right),
+                        _ => None,
+                    };
+                    if let Some(direction) =
+                        directional.and_then(|d| navigation.dpad(which, d, true))
+                    {
+                        app.action(match direction {
+                            DigitalDirection::Up => Action::Up,
+                            DigitalDirection::Down => Action::Down,
+                            DigitalDirection::Left => Action::Left,
+                            DigitalDirection::Right => Action::Right,
+                        });
+                    } else if directional.is_none()
+                        && let Some(a) = button(b)
+                    {
                         app.action(a);
+                    }
+                }
+                Event::ControllerButtonUp {
+                    which, button: b, ..
+                } => {
+                    let direction = match b {
+                        Button::DPadUp => Some(DigitalDirection::Up),
+                        Button::DPadDown => Some(DigitalDirection::Down),
+                        Button::DPadLeft => Some(DigitalDirection::Left),
+                        Button::DPadRight => Some(DigitalDirection::Right),
+                        _ => None,
+                    };
+                    if let Some(direction) = direction {
+                        navigation.dpad(which, direction, false);
                     }
                 }
                 Event::ControllerDeviceAdded { which, .. } => {
@@ -1720,7 +1824,21 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                 Event::JoyDeviceRemoved { which, .. } => raw.retain(|j| j.instance_id() != which),
                 Event::ControllerDeviceRemoved { which, .. } => {
                     triggers.remove(which);
+                    navigation.remove(which);
                     opened_controllers.retain(|c| c.instance_id() != which)
+                }
+                Event::ControllerAxisMotion {
+                    which, axis, value, ..
+                } if matches!(axis, Axis::LeftX | Axis::LeftY) => {
+                    let direction = navigation.axis(which, axis == Axis::LeftX, value);
+                    if let Some(direction) = direction {
+                        app.action(match direction {
+                            DigitalDirection::Up => Action::Up,
+                            DigitalDirection::Down => Action::Down,
+                            DigitalDirection::Left => Action::Left,
+                            DigitalDirection::Right => Action::Right,
+                        });
+                    }
                 }
                 Event::JoyHatMotion { which, state, .. }
                     if raw.iter().any(|j| j.instance_id() == which) =>
@@ -1756,6 +1874,14 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                 }
                 _ => {}
             }
+        }
+        for (_, direction) in navigation.repeats(Instant::now()) {
+            app.action(match direction {
+                DigitalDirection::Up => Action::Up,
+                DigitalDirection::Down => Action::Down,
+                DigitalDirection::Left => Action::Left,
+                DigitalDirection::Right => Action::Right,
+            });
         }
         redraw |= got || app.dirty || app.worker.is_some();
         // A completed worker may have published a new index without an SDL event.
@@ -2109,12 +2235,12 @@ mod tests {
         let Some(Modal::Menu(_, items, _)) = &app.modal else {
             panic!("context menu missing")
         };
-        assert!(
-            items
-                .iter()
-                .any(|(label, command)| label == "Actualizar directorio"
-                    && matches!(command, Command::Verify(true)))
-        );
+        assert!(items.iter().any(|(label, command)| {
+            label == "Actualizar superficialmente" && matches!(command, Command::Verify(false))
+        }));
+        assert!(items.iter().any(|(label, command)| {
+            label == "Reescanear directorio" && matches!(command, Command::Verify(true))
+        }));
         assert_eq!(
             items
                 .iter()

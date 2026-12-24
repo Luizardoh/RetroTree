@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 pub enum Job {
     Open(PathBuf, bool),
     Update(PathBuf, bool),
+    SmartRefresh,
     Delete(Vec<DeleteTarget>),
     Compact,
 }
@@ -24,6 +25,7 @@ pub struct ResultData {
     pub cancelled: bool,
     pub operation_errors: Vec<String>,
     pub operation_cancelled: bool,
+    pub smart_stats: Option<retrotree::filesystem::cache::SmartRefreshStats>,
 }
 pub struct Worker {
     cancel: Arc<AtomicBool>,
@@ -63,6 +65,7 @@ impl Worker {
                 .map(|s| s.scope.logical_root.clone());
             let mut operation_errors = Vec::new();
             let mut operation_cancelled = false;
+            let mut smart_stats = None;
             let result = (|| -> std::io::Result<()> {
                 match job {
                     Job::Open(root, rebuild) => {
@@ -78,6 +81,14 @@ impl Worker {
                             .as_mut()
                             .ok_or_else(|| std::io::Error::other("sin índice"))?
                             .update(&path, recursive, &c, &p)?;
+                    }
+                    Job::SmartRefresh => {
+                        smart_stats = Some(
+                            session
+                                .as_mut()
+                                .ok_or_else(|| std::io::Error::other("sin índice"))?
+                                .smart_refresh(&c, &p)?,
+                        );
                     }
                     Job::Delete(targets) => {
                         let active = session
@@ -216,6 +227,7 @@ impl Worker {
                 capacity,
                 operation_errors,
                 operation_cancelled,
+                smart_stats,
             });
         });
         Self {
@@ -245,6 +257,7 @@ impl Worker {
                 cancelled: false,
                 operation_errors: Vec::new(),
                 operation_cancelled: false,
+                smart_stats: None,
             }),
         }
     }

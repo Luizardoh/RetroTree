@@ -47,6 +47,10 @@ App state / controlador
 ```
 SDL se mantiene en su hilo principal. Los workers realizan I/O bloqueante fuera de él; no implica Tokio. La eliminación secuencial entrega progreso incremental y errores por elemento, acepta cancelación cooperativa y reconcilia los directorios padre aun con resultados parciales. La reconciliación usa la actualización incremental y persiste el diario existente, sin recorrer el volumen completo. El menú «Actualizar directorio» reutiliza el escáner recursivo con cancelación. Las mutaciones del índice se centralizan; snapshots consistentes para el render.
 
+La verificación Smart de inicio carga y presenta primero el snapshot persistido. En segundo plano enumera la raíz autorizada y compara los listados inmediatos normalizados con el índice. Solo actualiza directorios con diferencias observadas y recorre recursivamente ramas nuevas. Un directorio existente con metadatos de entrada alterados se reconcilia superficialmente. Esta estrategia no detecta cambios profundos que no alteren metadatos observados en el nivel padre; no equivale a una auditoría completa. Las operaciones superficiales y recursivas explícitas comparten el worker y la persistencia incremental.
+
+La digitalización del D-Pad y del stick izquierdo se centraliza en `controller::NavigationEdges`, compartida por RetroTree y Manager. Usa activación de 50 %, liberación de 30 %, eje dominante, deduplicación de fuentes por dirección y repetición inicial de 350 ms seguida de 120 ms. El stick derecho no participa.
+
 ## Estructura sugerida
 ```text
 retrotree/

@@ -107,6 +107,13 @@ mod tests {
         assert!(is_newer("bad", "1.0.0").is_err());
     }
     #[test]
+    fn installed_alpha_one_recognizes_analyzer_alpha_two_as_update() {
+        assert!(is_newer("0.1.0-alpha.2", "0.1.0-alpha.1").unwrap());
+        assert!(!is_newer("0.1.0-alpha.1", "0.1.0-alpha.2").unwrap());
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.1");
+        assert_eq!(retrotree::VERSION, "0.1.0-alpha.2");
+    }
+    #[test]
     fn digest_and_bounds() {
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(verify_sha256(&b"abc"[..], digest, 3).unwrap(), 3);

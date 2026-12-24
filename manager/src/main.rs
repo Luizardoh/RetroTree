@@ -726,72 +726,51 @@ enum Input {
     Back,
 }
 #[derive(Default)]
-struct NavigationEdges(std::collections::HashMap<u32, [u8; 4]>);
+struct NavigationEdges(retrotree::controller::NavigationEdges);
 impl NavigationEdges {
     fn direction(&mut self, id: u32, direction: Input, source: u8, down: bool) -> Option<Input> {
-        let i = match direction {
-            Input::Up => 0,
-            Input::Down => 1,
-            Input::Left => 2,
-            Input::Right => 3,
-            _ => return None,
-        };
-        let state = &mut self.0.entry(id).or_default()[i];
-        let was_down = *state != 0;
-        if down {
-            *state |= source;
-        } else {
-            *state &= !source;
+        let direction = digital_direction(direction)?;
+        if source != 1 {
+            return None;
         }
-        (!was_down && *state != 0).then_some(direction)
+        self.0.dpad(id, direction, down).map(input_direction)
     }
     fn axis(&mut self, id: u32, axis: Axis, value: i16) -> Option<Input> {
-        let (negative, positive) = match axis {
-            Axis::LeftY => (Input::Up, Input::Down),
-            Axis::LeftX => (Input::Left, Input::Right),
+        let horizontal = match axis {
+            Axis::LeftX => true,
+            Axis::LeftY => false,
             _ => return None,
         };
-        let (neg_down, pos_down) = match axis {
-            Axis::LeftY => (value <= -16_000, value >= 16_000),
-            Axis::LeftX => (value <= -16_000, value >= 16_000),
-            _ => unreachable!(),
-        };
-        let (neg_release, pos_release) = match axis {
-            Axis::LeftY | Axis::LeftX => (value > -12_000, value < 12_000),
-            _ => unreachable!(),
-        };
-        let state = &self.0.get(&id).copied().unwrap_or_default();
-        let n = state[match negative {
-            Input::Up => 0,
-            Input::Left => 2,
-            _ => unreachable!(),
-        }] & 2
-            != 0;
-        let p = state[match positive {
-            Input::Down => 1,
-            Input::Right => 3,
-            _ => unreachable!(),
-        }] & 2
-            != 0;
-        if neg_down {
-            if p {
-                self.direction(id, positive, 2, false);
-            }
-            self.direction(id, negative, 2, true)
-        } else if pos_down {
-            if n {
-                self.direction(id, negative, 2, false);
-            }
-            self.direction(id, positive, 2, true)
-        } else {
-            if n && neg_release {
-                self.direction(id, negative, 2, false);
-            }
-            if p && pos_release {
-                self.direction(id, positive, 2, false);
-            }
-            None
-        }
+        self.0.axis(id, horizontal, value).map(input_direction)
+    }
+    fn remove(&mut self, id: u32) {
+        self.0.remove(id);
+    }
+    fn repeats(&mut self, now: std::time::Instant) -> Vec<Input> {
+        self.0
+            .repeats(now)
+            .into_iter()
+            .map(|(_, direction)| input_direction(direction))
+            .collect()
+    }
+}
+fn digital_direction(input: Input) -> Option<retrotree::controller::Direction> {
+    use retrotree::controller::Direction as D;
+    Some(match input {
+        Input::Up => D::Up,
+        Input::Down => D::Down,
+        Input::Left => D::Left,
+        Input::Right => D::Right,
+        _ => return None,
+    })
+}
+fn input_direction(direction: retrotree::controller::Direction) -> Input {
+    use retrotree::controller::Direction as D;
+    match direction {
+        D::Up => Input::Up,
+        D::Down => Input::Down,
+        D::Left => Input::Left,
+        D::Right => Input::Right,
     }
 }
 fn retention_label(policy: Retention) -> &'static str {
@@ -1309,7 +1288,7 @@ fn run() -> Result<()> {
                 }
                 Event::ControllerDeviceRemoved { which, .. } => {
                     opened.retain(|c| c.instance_id() != which);
-                    navigation.0.remove(&which);
+                    navigation.remove(which);
                     None
                 }
                 _ => None,
@@ -1317,6 +1296,11 @@ fn run() -> Result<()> {
             if let Some(input) = input
                 && !app.action(input)
             {
+                return Ok(());
+            }
+        }
+        for input in navigation.repeats(std::time::Instant::now()) {
+            if !app.action(input) {
                 return Ok(());
             }
         }
@@ -1349,13 +1333,14 @@ mod tests {
     fn left_stick_uses_hysteresis_and_deduplicates_dpad() {
         let mut edges = NavigationEdges::default();
         assert_eq!(edges.axis(7, Axis::LeftX, 15_999), None);
-        assert_eq!(edges.axis(7, Axis::LeftX, 16_000), Some(Input::Right));
+        assert_eq!(edges.axis(7, Axis::LeftX, 16_384), Some(Input::Right));
         assert_eq!(edges.direction(7, Input::Right, 1, true), None);
         assert_eq!(edges.axis(7, Axis::LeftX, 15_000), None);
-        assert_eq!(edges.axis(7, Axis::LeftX, 11_999), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 9_000), None);
         assert_eq!(edges.direction(7, Input::Right, 1, false), None);
-        assert_eq!(edges.axis(7, Axis::LeftX, 16_000), Some(Input::Right));
-        assert_eq!(edges.axis(7, Axis::LeftY, -16_000), Some(Input::Up));
+        assert_eq!(edges.axis(7, Axis::LeftX, 16_384), Some(Input::Right));
+        assert_eq!(edges.axis(7, Axis::LeftY, -32_000), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 9_000), Some(Input::Up));
         assert_eq!(edges.axis(7, Axis::RightX, 32_767), None);
     }
     #[test]
@@ -1383,6 +1368,22 @@ mod tests {
     }
     #[test]
     fn local_version_actions_distinguish_downgrade() {
+        let alpha_one = Installation {
+            present: true,
+            version: Some("0.1.0-alpha.1".into()),
+            managed: true,
+            recovery_pending: false,
+            state: InstallationState::Managed,
+        };
+        let alpha_two = Package {
+            id: "analyzer-alpha-two".into(),
+            version: "0.1.0-alpha.2".into(),
+            origin: Origin::Local,
+        };
+        assert_eq!(
+            App::local_operation(&alpha_one, &alpha_two),
+            Operation::Update
+        );
         let installed = Installation {
             present: true,
             version: Some("2.0.0".into()),

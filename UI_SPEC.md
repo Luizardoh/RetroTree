@@ -6,7 +6,7 @@ Diseñar para pantalla pequeña horizontal y control digital, no copiar UI de es
 ## Mapeado aprobado para fase 4
 | Entrada | Acción en vista principal |
 |---|---|
-| D-pad | Foco espacial (lista: arriba/abajo; menús: navegar) |
+| D-pad o stick izquierdo digitalizado | Foco espacial (lista: arriba/abajo; menús: navegar), umbral 50 %, liberación 30 %, repetición 350/120 ms |
 | A | Abrir carpeta; archivo: mostrar detalle; confirmar |
 | B | Cerrar modal o regresar al directorio padre; en raíz, menú/salida confirmada |
 | X | Marcar/desmarcar elemento |
@@ -16,14 +16,14 @@ Diseñar para pantalla pequeña horizontal y control digital, no copiar UI de es
 | Start | Menú general/configuración/salida |
 | Select | Alternar selección individual/múltiple |
 
-El usuario aprobó este mapa para la fase 4. Las teclas extra no sustituyen acciones esenciales. No se exige analog input. No asumir orden físico A/B/X/Y aun cuando SDL normalice controles: mostrar instrucciones según perfil real. En Windows ofrecer asignaciones de teclado documentadas y GameController/Joystick para pruebas; compatibilidad con dispositivos que SDL exponga como teclado o ejes digitales mediante mapeado adaptable.
+El usuario aprobó este mapa para la fase 4. Las teclas extra no sustituyen acciones esenciales. El stick izquierdo es una fuente opcional de direcciones digitales, sin cursor analógico. No asumir orden físico A/B/X/Y aun cuando SDL normalice controles: mostrar instrucciones según perfil real. En Windows ofrecer asignaciones de teclado documentadas y GameController/Joystick para pruebas; compatibilidad con dispositivos que SDL exponga como teclado o ejes digitales mediante mapeado adaptable.
 
 ## Pantallas
 - Inicio / mapa: ruta lógica, raíz activa, espacio de volumen libre/total, tamaño de carpeta indexada, estado de caché, Treemap, detalle del foco, leyenda de acciones. Separar capacidad global de datos del alcance indexado.
 - Lista: mismos elementos, tamaño, tipo, marcas y orden por tamaño, scroll/virtualización; alternativa para navegar el 100% de entradas.
 - Unidades: /roms y /roms2 si son distintos, montajes aprobados, espacio disponible, estado, acceso bajo demanda. Mostrar alias sin duplicar tamaños. Otras raíces de solo lectura salvo autorización explícita.
 - Tipos: propuesta para versión posterior; si no se implementa aún, L1/R1 recorren solo pantallas disponibles.
-- Información/contexto desde Y: detalles, marcar, «Actualizar directorio» (actualización recursiva explícita de carpeta seleccionada o abierta) y «Eliminar…» cuando la plataforma ofrece las protecciones requeridas. Renombrar/mover quedan fuera del MVP.
+- Información/contexto desde Y: detalles, marcar, «Actualizar superficialmente» (hijos inmediatos), «Reescanear directorio» (recursivo) y «Eliminar…» cuando la plataforma ofrece las protecciones requeridas. El escaneo completo permanece en el menú general. Renombrar/mover quedan fuera del MVP.
 - Ajustes: perfil de control, selector de raíces, modo de indexación, reescaneo, limpiar caché propio, información de versión y salida.
 - Escaneo: progreso (conteo, ruta actual resumida, tamaño observado, estado; porcentaje solo si se conoce total), cancelar, visualizar snapshot sin movimientos de foco inesperados.
 - Eliminación: previsualización de rutas, cantidad, tamaños lógico y físico estimados y permanencia. Confirmación explícita con cancelación predeterminada. Progreso real, errores por elemento y resultados parciales. La cancelación detiene trabajo pendiente y advierte que lo ya eliminado es irrecuperable. Tras la operación se actualizan índice, capacidad, mapa, lista, marcas y foco. No confundir estimación con espacio liberado medido.
@@ -80,5 +80,7 @@ Teclado de prueba: flechas, Enter/Espacio, Escape/Retroceso, X/Y, Q/E, corchetes
 - Mapa, porcentajes y orden por tamaño de Lista usan la misma métrica. La diferencia de una carpeta suma las diferencias absolutas por archivo, evitando que valores positivos y negativos se cancelen. El panel muestra también la diferencia con signo entre los totales físico y lógico. Una diferencia no indica necesariamente desperdicio ni identifica su causa.
 - Los enlaces duros deduplicados conservan la política del índice. No se estiman tamaños físicos desconocidos ni se mezclan métricas. Cambiar la métrica no inicia un escaneo.
 - Los iconos sustituyen los prefijos de tipo cuando hay espacio. El texto se recorta con elipsis y las rutas largas conservan su extremo. Los botones principales se dibujan con geometría SDL2 y las teclas superiores se muestran en recuadros.
+- El modo activo de actualización se indica en celeste y los modos disponibles en verde. El foco mantiene su fondo y contorno propios. El treemap usa etiquetas blancas para el primer nivel visible y gris claro para descendientes, relativo al directorio abierto.
+- En Smart, la caché aparece antes de iniciar una verificación asíncrona de la raíz. Solo se inspeccionan más abajo directorios con diferencias detectables y las carpetas nuevas se indexan recursivamente. La ruta del foco distingue el nombre final en verde o, si está marcado, amarillo.
 - El estado de caché indica verificación parcial. Start → Estado de índice y caché muestra fechas y antigüedad del escaneo completo y de la última verificación. Los contadores +, − y ~ indican nodos añadidos, eliminados y modificados en la última actualización.
 - Las capturas SDL de Windows y la guía de medición están en benchmarks/screenshots/phase41/ y benchmarks/phase41-windows.md. La validación visual física de estos cambios en XF40H sigue pendiente.

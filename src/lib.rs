@@ -48,6 +48,8 @@ mod tests {
     }
 }
 pub mod browser;
+pub mod controller;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod treemap;
 
 #[cfg(test)]

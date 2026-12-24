@@ -1,5 +1,11 @@
 # RetroTree Manager
 
+## Versiones independientes y paquete alpha.2
+
+RetroTree analizador está en `0.1.0-alpha.2`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador que se generó en la misma ejecución, por lo que una instalación alpha.1 reconoce alpha.2 como una actualización mediante comparación SemVer estándar. No requiere desinstalación y conserva la caché y preferencias administradas por las rutas existentes.
+
+El workflow Experimental ROCKNIX ARM64 comprueba estas dos versiones, verifica el checksum del tarball `retrotree-v0.1.0-alpha.2-rocknix-arm64.tar.gz` y confirma que el ZIP offline del Manager contiene ese tarball y su checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
+
 ## Estado al 23 de diciembre de 2026
 
 M1 y M2 permanecen abiertos. El código incluye el gestor SDL2, validación de paquetes TAR.GZ, planificación, diario persistente para Linux, preferencias JSON y el adaptador HTTPS de GitHub Releases. El empaquetador genera ZIP offline y online a partir de ejecutables ARM64 verificados. No se ha generado un ZIP instalable real ni se ha compilado el adaptador Linux en esta sesión.
