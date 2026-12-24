@@ -282,6 +282,71 @@ fn modified_ns(stat: &rustix::fs::Stat) -> u64 {
         .unwrap_or(0)
 }
 
+struct LinuxDirectory {
+    dir: Dir,
+    path: PathBuf,
+    device: u64,
+    mounts: Arc<HashSet<PathBuf>>,
+}
+
+impl DirectoryReader for LinuxDirectory {
+    fn next_entry(&mut self) -> io::Result<Option<Entry>> {
+        loop {
+            let Some(entry) = self.dir.read() else {
+                return Ok(None);
+            };
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            let native = OsString::from_vec(name.to_bytes().to_vec());
+            if self.mounts.contains(&self.path.join(&native)) {
+                let mut boundary = Entry::unknown(native);
+                boundary.kind = EntryKind::Boundary;
+                return Ok(Some(boundary));
+            }
+            let stat = match statat(self.dir.fd()?, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(_) => return Ok(Some(Entry::unknown(native))),
+            };
+            let kind = if stat.st_dev != self.device {
+                EntryKind::Boundary
+            } else {
+                match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::Directory => EntryKind::Directory,
+                    FileType::RegularFile => EntryKind::File,
+                    FileType::Symlink => EntryKind::Link,
+                    _ => EntryKind::Special,
+                }
+            };
+            return Ok(Some(Entry {
+                name: native,
+                kind,
+                logical: (kind == EntryKind::File)
+                    .then(|| u64::try_from(stat.st_size).ok())
+                    .flatten(),
+                allocated: (kind == EntryKind::File)
+                    .then(|| {
+                        u64::try_from(stat.st_blocks)
+                            .ok()
+                            .and_then(|b| b.checked_mul(512))
+                    })
+                    .flatten(),
+                identity: Some(FileIdentity {
+                    volume: stat.st_dev,
+                    file: stat.st_ino,
+                }),
+                links: Some(widen_unsigned(stat.st_nlink)),
+                modified_ns: u64::try_from(stat.st_mtime)
+                    .ok()
+                    .and_then(|s| s.checked_mul(1_000_000_000))
+                    .and_then(|s| s.checked_add(widen_unsigned(stat.st_mtime_nsec))),
+            }));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,71 +544,6 @@ mod tests {
         } else {
             // Privileged test runners may bypass directory write permissions.
             assert!(!root.join("locked/item.rom").exists());
-        }
-    }
-}
-
-struct LinuxDirectory {
-    dir: Dir,
-    path: PathBuf,
-    device: u64,
-    mounts: Arc<HashSet<PathBuf>>,
-}
-
-impl DirectoryReader for LinuxDirectory {
-    fn next_entry(&mut self) -> io::Result<Option<Entry>> {
-        loop {
-            let Some(entry) = self.dir.read() else {
-                return Ok(None);
-            };
-            let entry = entry?;
-            let name = entry.file_name();
-            if name.to_bytes() == b"." || name.to_bytes() == b".." {
-                continue;
-            }
-            let native = OsString::from_vec(name.to_bytes().to_vec());
-            if self.mounts.contains(&self.path.join(&native)) {
-                let mut boundary = Entry::unknown(native);
-                boundary.kind = EntryKind::Boundary;
-                return Ok(Some(boundary));
-            }
-            let stat = match statat(self.dir.fd()?, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(_) => return Ok(Some(Entry::unknown(native))),
-            };
-            let kind = if stat.st_dev != self.device {
-                EntryKind::Boundary
-            } else {
-                match FileType::from_raw_mode(stat.st_mode) {
-                    FileType::Directory => EntryKind::Directory,
-                    FileType::RegularFile => EntryKind::File,
-                    FileType::Symlink => EntryKind::Link,
-                    _ => EntryKind::Special,
-                }
-            };
-            return Ok(Some(Entry {
-                name: native,
-                kind,
-                logical: (kind == EntryKind::File)
-                    .then(|| u64::try_from(stat.st_size).ok())
-                    .flatten(),
-                allocated: (kind == EntryKind::File)
-                    .then(|| {
-                        u64::try_from(stat.st_blocks)
-                            .ok()
-                            .and_then(|b| b.checked_mul(512))
-                    })
-                    .flatten(),
-                identity: Some(FileIdentity {
-                    volume: stat.st_dev,
-                    file: stat.st_ino,
-                }),
-                links: Some(widen_unsigned(stat.st_nlink)),
-                modified_ns: u64::try_from(stat.st_mtime)
-                    .ok()
-                    .and_then(|s| s.checked_mul(1_000_000_000))
-                    .and_then(|s| s.checked_add(widen_unsigned(stat.st_mtime_nsec))),
-            }));
         }
     }
 }

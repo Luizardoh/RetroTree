@@ -351,3 +351,9 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Añadido `.github/workflows/code-validation.yml`, activado por push, pull request y despacho manual. Se ejecuta solo en Ubuntu Linux x86_64, cachea Cargo según lockfile/toolchain y usa SDL2 del sistema. Windows se valida localmente cuando corresponda.
 - El job ejecuta fmt, Clippy bloqueado sobre todos los targets y todas las pruebas. No incluye un `cargo check` duplicado, porque Clippy compila ya esos mismos targets. El workflow no empaqueta ni publica.
 - `rocknix-arm64.yml` permanece sin cambios. Conserva la compilación ARM64, las pruebas nativas, comprobación ABI y generación de distribuciones.
+
+### Orden de pruebas del backend de almacenamiento Linux
+
+- El workflow ARM64 detectó `clippy::items_after_test_module` porque `LinuxDirectory` y su implementación estaban después de `mod tests`. Se trasladó el bloque de pruebas íntegro al final de `src/storage/linux.rs`, sin cambiar pruebas, imports, atributos ni lógica de producción.
+- Se revisaron los módulos de pruebas en los archivos modificados durante fase 5. No se encontró otro bloque de pruebas seguido por elementos de producción; `browser.rs` solo tiene módulos de prueba consecutivos.
+- Windows pasó fmt, Clippy con `-D warnings` y `cargo test --workspace --all-targets --locked` (111 pruebas), todo offline. El target instalado sigue siendo solo `x86_64-pc-windows-msvc`, por lo que las pruebas bajo `cfg(target_os = "linux")` requieren el workflow Linux/ARM64.
