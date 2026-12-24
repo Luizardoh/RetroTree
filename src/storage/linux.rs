@@ -2,7 +2,7 @@ use super::{
     DeleteProgress, DeleteTarget, DirectoryReader, Entry, EntryKind, FileIdentity, StorageAdapter,
     mounts, validate_relative,
 };
-use rustix::fd::OwnedFd;
+use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, open, openat, openat2, statat,
     unlinkat,
@@ -82,7 +82,7 @@ impl LinuxStorage {
 
     fn delete_entry(
         &self,
-        parent: &OwnedFd,
+        parent: BorrowedFd<'_>,
         name: &std::ffi::CStr,
         absolute: &Path,
         expected: Option<&DeleteTarget>,
@@ -238,7 +238,7 @@ impl StorageAdapter for LinuxStorage {
         let c_name = CString::new(name.as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in target"))?;
         self.delete_entry(
-            &parent,
+            parent.as_fd(),
             c_name.as_c_str(),
             &absolute_parent.join(name),
             Some(target),
