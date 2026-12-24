@@ -58,7 +58,6 @@ fn prospective_directory(path: &Path) -> io::Result<PathBuf> {
 
 fn normalized(mut e: Entry) -> Entry {
     if e.kind != storage::EntryKind::File || !e.links.is_some_and(|n| n > 1) {
-        e.identity = None;
         e.links = None;
     } else {
         e.links = Some(2);
@@ -158,6 +157,40 @@ impl Session {
     }
     pub fn directories(&self, path: &Path) -> Vec<DirectorySummary> {
         self.index.directories(path)
+    }
+
+    /// Mark a branch and its ancestors stale, persisting the state in the journal.
+    pub fn mark_stale(&mut self, path: &Path) -> io::Result<()> {
+        storage::validate_relative(path)?;
+        if self.poisoned || self.records >= MAX_RECORDS {
+            return Err(io::Error::other("session unavailable for stale marker"));
+        }
+        if self.index.find(path).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "branch no longer exists",
+            ));
+        }
+        self.index.invalidate(path);
+        if !self.is_persistent() {
+            return Ok(());
+        }
+        let at = now();
+        let mut data = vec![4];
+        codec::put_u64(&mut data, (self.records + 1) as u64);
+        codec::put_u64(&mut data, at);
+        codec::put_path(&mut data, path)?;
+        let mut file = OpenOptions::new().write(true).open(&self.path)?;
+        file.set_len(self.end)?;
+        file.seek(std::io::SeekFrom::Start(self.end))?;
+        let bytes = codec::write_frame(&mut file, &data)?;
+        file.sync_all()?;
+        self.end += bytes;
+        self.disk_bytes = self.end;
+        self.written_bytes = bytes;
+        self.records += 1;
+        self.last_verified = Some(at);
+        Ok(())
     }
 }
 
@@ -465,6 +498,7 @@ pub fn open(
                                 .map_err(|_| invalid())?;
                         }
                     }
+                    4 => index.invalidate(&branch),
                     _ => return Err(invalid()),
                 }
                 Ok(at)
@@ -765,6 +799,33 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_branch_marker_survives_cache_reload() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-stale-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        fs::create_dir_all(root.join("branch")).unwrap();
+        fs::write(root.join("branch/file.rom"), b"data").unwrap();
+        let cache_path = dir.join("cache");
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        let branch = Path::new("branch");
+        assert!(session.index.nodes()[session.index.find(branch).unwrap() as usize].complete);
+        session.mark_stale(branch).unwrap();
+        drop(session);
+        let reopened = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        assert!(!reopened.index.nodes()[reopened.index.find(branch).unwrap() as usize].complete);
+        drop(reopened);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

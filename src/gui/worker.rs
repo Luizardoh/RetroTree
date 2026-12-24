@@ -1,5 +1,7 @@
 use retrotree::filesystem::cache::{self, Session};
 use retrotree::filesystem::scanner::ScanProgress;
+use retrotree::storage::{self, DeleteTarget};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -11,6 +13,7 @@ use std::thread::{self, JoinHandle};
 pub enum Job {
     Open(PathBuf, bool),
     Update(PathBuf, bool),
+    Delete(Vec<DeleteTarget>),
     Compact,
 }
 pub struct ResultData {
@@ -19,6 +22,8 @@ pub struct ResultData {
     pub roots: Vec<PathBuf>,
     pub capacity: Option<(u64, u64)>,
     pub cancelled: bool,
+    pub operation_errors: Vec<String>,
+    pub operation_cancelled: bool,
 }
 pub struct Worker {
     cancel: Arc<AtomicBool>,
@@ -56,6 +61,8 @@ impl Worker {
                 .as_ref()
                 .filter(|s| s.is_persistent())
                 .map(|s| s.scope.logical_root.clone());
+            let mut operation_errors = Vec::new();
+            let mut operation_cancelled = false;
             let result = (|| -> std::io::Result<()> {
                 match job {
                     Job::Open(root, rebuild) => {
@@ -71,6 +78,116 @@ impl Worker {
                             .as_mut()
                             .ok_or_else(|| std::io::Error::other("sin índice"))?
                             .update(&path, recursive, &c, &p)?;
+                    }
+                    Job::Delete(targets) => {
+                        let active = session
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("sin índice"))?;
+                        if !storage::supports_safe_deletion() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "eliminación segura deshabilitada en esta plataforma",
+                            ));
+                        }
+                        let adapter = storage::open_root(&active.scope.logical_root)?;
+                        let mut parents = Vec::new();
+                        let mut directories = Vec::new();
+                        for target in targets {
+                            if c.load(Ordering::Acquire) {
+                                operation_cancelled = true;
+                                break;
+                            }
+                            parents.push(
+                                target
+                                    .path
+                                    .parent()
+                                    .unwrap_or_else(|| std::path::Path::new(""))
+                                    .to_owned(),
+                            );
+                            if target.kind == retrotree::storage::EntryKind::Directory {
+                                directories.push(target.path.clone());
+                            }
+                            let label = target.path.display().to_string();
+                            match adapter.delete(&target, &c, &mut |delta| {
+                                let mut state = p.lock().unwrap_or_else(|e| e.into_inner());
+                                state.files = state.files.saturating_add(delta.files);
+                                state.directories =
+                                    state.directories.saturating_add(delta.directories);
+                                state.entries = state
+                                    .entries
+                                    .saturating_add(delta.files)
+                                    .saturating_add(delta.directories);
+                                state.current_directory = target.path.clone();
+                            }) {
+                                Ok(_) => {}
+                                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                    operation_cancelled = true;
+                                    break;
+                                }
+                                Err(error) => operation_errors.push(format!("{label}: {error}")),
+                            }
+                        }
+                        directories.sort();
+                        directories.dedup();
+                        for directory in directories {
+                            if adapter.open_directory(&directory).is_err() {
+                                continue;
+                            }
+                            let update_cancel = AtomicBool::new(false);
+                            if let Err(error) = session
+                                .as_mut()
+                                .ok_or_else(|| std::io::Error::other("sin índice"))?
+                                .update(&directory, true, &update_cancel, &p)
+                            {
+                                operation_errors.push(format!(
+                                    "No se pudo reconciliar {}: {error}",
+                                    directory.display()
+                                ));
+                                if let Some(active) = session.as_mut()
+                                    && let Err(stale_error) = active.mark_stale(&directory)
+                                {
+                                    operation_errors.push(format!(
+                                        "La rama {} puede seguir desactualizada: {stale_error}",
+                                        directory.display()
+                                    ));
+                                }
+                            }
+                        }
+                        let mut seen = HashSet::new();
+                        parents.retain(|path| seen.insert(path.clone()));
+                        for parent in parents {
+                            let update_cancel = AtomicBool::new(false);
+                            let update = session
+                                .as_mut()
+                                .ok_or_else(|| std::io::Error::other("sin índice"))?
+                                .update(&parent, false, &update_cancel, &p);
+                            if let Err(error) = update {
+                                operation_errors.push(format!(
+                                    "No se pudo reconciliar {}: {error}",
+                                    parent.display()
+                                ));
+                                let root = session.as_ref().map(|s| s.scope.logical_root.clone());
+                                drop(session.take());
+                                if let Some(root) = root {
+                                    session = cache::open(
+                                        &root,
+                                        &dir,
+                                        false,
+                                        &AtomicBool::new(false),
+                                        &p,
+                                    )
+                                    .ok();
+                                }
+                                if let Some(active) = session.as_mut()
+                                    && let Err(stale_error) = active.mark_stale(&parent)
+                                {
+                                    operation_errors.push(format!(
+                                        "La rama {} puede seguir desactualizada: {stale_error}",
+                                        parent.display()
+                                    ));
+                                }
+                            }
+                        }
                     }
                     Job::Compact => session
                         .as_mut()
@@ -97,6 +214,8 @@ impl Worker {
                 error,
                 roots,
                 capacity,
+                operation_errors,
+                operation_cancelled,
             });
         });
         Self {
@@ -124,6 +243,8 @@ impl Worker {
                 roots: Vec::new(),
                 capacity: None,
                 cancelled: false,
+                operation_errors: Vec::new(),
+                operation_cancelled: false,
             }),
         }
     }

@@ -5,6 +5,30 @@ use crate::treemap::{self, Target};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+/// Keep only the shallowest selected paths so a parent and its descendants
+/// cannot trigger duplicate filesystem operations.
+pub fn normalize_selected_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = paths
+        .into_iter()
+        .filter(|path| {
+            !path.as_os_str().is_empty() && crate::storage::validate_relative(path).is_ok()
+        })
+        .collect();
+    paths.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !roots.iter().any(|parent| path.starts_with(parent)) && !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Map,
@@ -165,7 +189,12 @@ impl Browser {
             .filter(|(l, _)| index.find(&l.path).is_some())
             .map(|(l, t)| (l, focus(t)))
             .collect();
-        self.focus = focus(saved.focus);
+        self.focus = focus(saved.focus).or_else(|| {
+            index
+                .find(&self.location.path)
+                .and_then(|id| treemap::children(index, id).into_iter().next())
+                .map(Target::Node)
+        });
     }
     /// Node IDs may be recycled by an update. Retain only paths that still exist.
     pub fn reconcile(&mut self, index: &Index) {
@@ -186,6 +215,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Entry;
     #[test]
     fn defaults_and_tabs() {
         let b = Browser::default();
@@ -212,6 +242,53 @@ mod tests {
         let mut b = Browser::default();
         b.mark(&index, &Target::Other(vec![1, 2]));
         assert!(b.marks.is_empty());
+    }
+    #[test]
+    fn selected_parent_paths_remove_redundant_descendants() {
+        let paths = normalize_selected_paths([
+            PathBuf::from("games/a.rom"),
+            PathBuf::from("games"),
+            PathBuf::from("games/sub/b.rom"),
+            PathBuf::from("other.rom"),
+            PathBuf::from("games"),
+        ]);
+        assert_eq!(
+            paths,
+            vec![PathBuf::from("games"), PathBuf::from("other.rom")]
+        );
+    }
+
+    #[test]
+    fn restoring_deleted_focus_selects_a_valid_nearby_item() {
+        let mut index = Index::new("root".into());
+        let make_file = |name: &str| Entry {
+            name: name.into(),
+            kind: EntryKind::File,
+            logical: Some(1),
+            allocated: Some(1),
+            identity: None,
+            links: None,
+            modified_ns: Some(1),
+        };
+        index
+            .refresh_listing(
+                Path::new(""),
+                &[make_file("a.rom"), make_file("b.rom")],
+                1,
+                10,
+            )
+            .unwrap();
+        let mut browser = Browser::default();
+        browser.focus_path(&index, Path::new("a.rom"));
+        let saved = browser.checkpoint(&index, Some(Path::new("")));
+        index
+            .refresh_listing(Path::new(""), &[make_file("b.rom")], 2, 10)
+            .unwrap();
+        browser.restore(&index, saved);
+        assert_eq!(
+            browser.focus,
+            index.find(Path::new("b.rom")).map(Target::Node)
+        );
     }
 }
 

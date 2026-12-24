@@ -18,6 +18,7 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 - Treemap jerárquico; navegación espacial, información de selección, vista de lista y selección múltiple.
 - Abrir siempre en /roms/ en el dispositivo. Detectar /roms2/ y resolver montajes y enlaces; otros directorios bajo demanda.
 - Escaneo asíncrono, índice en RAM, caché persistente, actualizaciones selectivas, sin escaneo completo automático en cada inicio.
+- Fase 5: eliminación permanente con vista previa, protecciones del sistema de archivos, ejecución asíncrona y reconciliación localizada. La eliminación real está habilitada solo en Linux; Windows conserva el modo no destructivo hasta disponer de protecciones equivalentes.
 - Eliminar archivos y carpetas con confirmación explícita; mostrar tamaños y advertencias, proteger áreas críticas.
 - Soporte de mandos configurable para otros modelos; lógica no ligada a IDs físicos.
 
@@ -43,6 +44,7 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 - Navegación completa y confirmación/cancelación usando solo controles digitales.
 - Ningún borrado de links/destinos o montajes no autorizados; no operar sobre raíces críticas; no confundir tarjetas.
 - Mantener fluidez durante escaneo y tareas largas, sin congelar la interfaz.
+- Tras una eliminación, reconciliar los directorios padre en el sistema de archivos, persistir el índice actualizado y restaurar un foco válido sin escanear el volumen completo.
 - Offline y sin dependencias de escritorio en la consola; despliegue probado en hardware.
 
 ## Objetivos de rendimiento (orientativos; medir y ajustar)

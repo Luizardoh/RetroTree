@@ -248,7 +248,7 @@ pub fn put_tree(
                     None
                 },
                 modified_ns: n.modified_ns,
-                identity: n.link_identity,
+                identity: n.identity,
                 links: n.link_identity.map(|_| 2),
             },
         )?;
@@ -479,6 +479,11 @@ mod tests {
         .unwrap();
         assert_eq!(decoded.nodes()[0].logical, 7);
         assert_eq!(decoded.nodes()[0].allocated, Some(512));
+        let persisted = decoded.find(Path::new("a")).unwrap();
+        assert_eq!(
+            decoded.nodes()[persisted as usize].identity,
+            Some(FileIdentity { volume: 1, file: 2 })
+        );
         let cancelled = AtomicBool::new(true);
         assert!(
             read_frame(&mut frame.as_slice(), size, &cancelled, |d| get_tree(

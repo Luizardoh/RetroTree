@@ -1,7 +1,8 @@
-//! Read-only platform boundary. Paths passed to readers are relative to an explicit root.
+//! Platform boundary. Paths passed to adapters are relative to an explicit root.
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path};
+use std::sync::atomic::AtomicBool;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -35,6 +36,22 @@ pub struct Entry {
     pub identity: Option<FileIdentity>,
     pub links: Option<u64>,
     pub modified_ns: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteTarget {
+    pub path: std::path::PathBuf,
+    pub kind: EntryKind,
+    pub identity: Option<FileIdentity>,
+    pub modified_ns: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteProgress {
+    pub files: u64,
+    pub directories: u64,
+    pub logical_bytes: u128,
+    pub allocated_bytes: Option<u128>,
 }
 
 impl Entry {
@@ -72,6 +89,24 @@ pub trait StorageAdapter: Send {
     fn supports_allocated_sizes(&self) -> bool {
         false
     }
+
+    /// Destructive access is opt-in. Platforms without descriptor-based guards
+    /// keep the default implementation disabled.
+    fn delete(
+        &self,
+        _target: &DeleteTarget,
+        _cancel: &AtomicBool,
+        _progress: &mut dyn FnMut(DeleteProgress),
+    ) -> io::Result<DeleteProgress> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "safe deletion is unavailable on this platform",
+        ))
+    }
+}
+
+pub const fn supports_safe_deletion() -> bool {
+    cfg!(target_os = "linux")
 }
 
 pub(crate) fn validate_relative(path: &Path) -> io::Result<()> {
@@ -235,5 +270,32 @@ mod root_tests {
         push_distinct_root(&mut roots, &second);
         assert_eq!(roots, vec![first, second]);
         std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn destructive_operations_are_disabled_on_windows() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("retrotree-readonly-{nonce}"));
+        std::fs::create_dir(&root).unwrap();
+        let adapter = open_root(&root).unwrap();
+        let target = DeleteTarget {
+            path: "file.rom".into(),
+            kind: EntryKind::File,
+            identity: None,
+            modified_ns: None,
+        };
+        assert!(!supports_safe_deletion());
+        assert_eq!(
+            adapter
+                .delete(&target, &AtomicBool::new(false), &mut |_| {})
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+        std::fs::remove_dir(root).unwrap();
     }
 }

@@ -81,10 +81,13 @@ impl Index {
                 && self.nodes[id as usize].kind == e.kind
             {
                 let n = &mut self.nodes[id as usize];
-                if e.kind == EntryKind::Directory && n.modified_ns != e.modified_ns {
+                if e.kind == EntryKind::Directory
+                    && (n.modified_ns != e.modified_ns || n.identity != e.identity)
+                {
                     n.own_complete = false;
                 }
                 n.modified_ns = e.modified_ns;
+                n.identity = e.identity;
                 if e.kind == EntryKind::File {
                     n.logical = e.logical.unwrap_or(0);
                     n.allocated = e.allocated;
@@ -116,6 +119,7 @@ impl Index {
                     own_complete: e.kind != EntryKind::Directory,
                     verified_at: None,
                     link_identity,
+                    identity: e.identity,
                 };
                 self.insert_node(parent, node);
             }
@@ -182,7 +186,7 @@ impl Index {
                 } else {
                     None
                 },
-                identity: n.link_identity,
+                identity: n.identity,
                 links: n.link_identity.map(|_| 2),
                 modified_ns: n.modified_ns,
             });
@@ -319,6 +323,7 @@ impl Index {
                 let head = self.nodes[id as usize].first_child;
                 let n = &mut self.nodes[old as usize];
                 let changed = n.modified_ns != e.modified_ns
+                    || n.identity != e.identity
                     || (e.kind == EntryKind::File
                         && (Some(n.logical) != e.logical
                             || n.allocated != e.allocated
@@ -338,6 +343,7 @@ impl Index {
                         None
                     };
                 }
+                n.identity = e.identity;
                 n.modified_ns = e.modified_ns;
                 n.next_sibling = head;
                 self.nodes[id as usize].first_child = old;
@@ -371,6 +377,7 @@ impl Index {
                     } else {
                         None
                     },
+                    identity: e.identity,
                 };
                 self.insert_node(id, node);
                 changes.added += 1;
@@ -456,6 +463,7 @@ impl Index {
                     let previous = &self.nodes[id as usize];
                     if previous.kind == n.kind {
                         if previous.modified_ns != n.modified_ns
+                            || previous.identity != n.identity
                             || (n.kind == EntryKind::File
                                 && (previous.logical != n.logical
                                     || previous.allocated != n.allocated

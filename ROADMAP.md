@@ -9,7 +9,7 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 2 | Backend de solo lectura | Fixtures, escaneo asíncrono, modelo/jerarquía y tamaños, progreso y cancelación; abstracción StorageAdapter. |
 | 3 | Persistencia e incremental | Índice versionado e identidad de alcance, arranque con caché sin reescaneo recursivo, cambios parciales y caché inválida con pruebas. |
 | 4 | Interfaz Treemap + lista | Implementada funcionalmente en Windows. Cierre provisional autorizado. Validación física y optimización en ROCKNIX pendientes. |
-| 5 | Operaciones destructivas controladas | Plan de borrado, modal, validación, ejecución solo en fixtures, sincronización y pruebas de seguridad. Bloquear operaciones reales hasta revisión y verificación de plataforma. |
+| 5 | Operaciones destructivas controladas | Implementada para cierre provisional. Linux usa operaciones relativas a descriptores; Windows sigue deshabilitado. Medición localizada frente a completa disponible. Revisión Linux/ARM64 y validación destructiva controlada en XF40H pendientes. La limitación TOCTOU está documentada y no se afirman garantías absolutas frente a sustituciones concurrentes. |
 | 6 | Linux / compilación ARM64 | Adelanto experimental autorizado mediante GitHub Actions ARM64, SDL2 del sistema y verificación ELF/ABI. Ejecución y mediciones en XF40H pendientes. |
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
 | 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
@@ -40,7 +40,7 @@ Métricas por tamaño de fixture (10k, 50k, 100k entradas, con distribución var
 - Centrar L1/R1, L2/R2, Start, Select y sus descripciones; ajustar el espacio según el texto medido para evitar recortes y preparar longitudes traducidas sin implementar internacionalización.
 - Validar capturas de RetroTree en 320×240, 640×480, 720×720 y 1280×720, con foco en 720×720. Este incremento afecta la herramienta RetroTree, no el layout del Manager.
 
-La validación inicial de fase 4 fue comunicada por el usuario en XF40H con AURKNIX. La fase 4.1 incorpora iconos, métricas de almacenamiento y mejoras de legibilidad. Sus cambios requieren una nueva validación física en la consola. La fase 5 permanece sin iniciar.
+La validación inicial de fase 4 fue comunicada por el usuario en XF40H con AURKNIX. La fase 4.1 incorpora iconos, métricas de almacenamiento y mejoras de legibilidad. Sus cambios requieren una nueva validación física en la consola. La fase 5 cuenta con implementación y pruebas Windows offline, pero no se considera cerrada hasta validar el backend Linux y la operación sobre una carpeta de prueba en XF40H.
 
 ### Distribución mediante RetroTree Manager
 

@@ -5,7 +5,7 @@
 ### Decisiones aprobadas para el motor híbrido
 
 - Rust + SDL2. Escáner e índice propios, con estructuras compactas de nombres y referencias entre nodos inspiradas en ncdu.
-- StorageAdapter comparte el protocolo de lectura; los adaptadores Windows y Linux aíslan metadatos y límites de volumen mediante `cfg`.
+- StorageAdapter comparte el protocolo de lectura. Windows y Linux aíslan metadatos y límites de volumen mediante `cfg`. El método destructivo es opt-in y solo Linux lo implementa actualmente.
 - `duit-format` queda como candidato opcional para importación/exportación futura. No se incorpora al arranque ni se usa `--ignore-rust-version` en producción. No se ejecutará ncdu como proceso externo.
 - Caché propia v2 con base binaria y diario de cambios, lectura streaming, compatibilidad de lectura con v1 y compactación manual. Arquitectura aceptada en el cierre provisional de fase 3. Véase CACHE_FORMAT.md. La compresión queda aplazada hasta disponer de mediciones.
 - En fase 4 se evaluó streemap. Se implementó Squarified con límites y redondeo de píxeles propios. Lintree se conserva como referencia en RESEARCH.md.
@@ -41,7 +41,7 @@ App state / controlador
              ↕
        Sistema de archivos real
 ```
-SDL se mantiene en su hilo principal. Los workers realizan I/O bloqueante fuera de él; no implica Tokio. Un trabajador de escaneo inicial es suficiente; añadir paralelismo solo con benchmark. Canal acotado o eventos agrupados para no saturar UI; cancelación cooperativa, reportar progreso sin almacenar todos los eventos. Evitar escaneo y borrado simultáneos de la misma raíz; cancelar/serializar y descartar resultados tardíos mediante generación de índice. Las mutaciones del índice se centralizan; snapshots consistentes para el render.
+SDL se mantiene en su hilo principal. Los workers realizan I/O bloqueante fuera de él; no implica Tokio. La eliminación secuencial entrega progreso incremental y errores por elemento, acepta cancelación cooperativa y reconcilia los directorios padre aun con resultados parciales. La reconciliación usa la actualización incremental y persiste el diario existente, sin recorrer el volumen completo. El menú «Actualizar directorio» reutiliza el escáner recursivo con cancelación. Las mutaciones del índice se centralizan; snapshots consistentes para el render.
 
 ## Estructura sugerida
 ```text

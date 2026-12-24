@@ -23,10 +23,10 @@ El usuario aprobó este mapa para la fase 4. Las teclas extra no sustituyen acci
 - Lista: mismos elementos, tamaño, tipo, marcas y orden por tamaño, scroll/virtualización; alternativa para navegar el 100% de entradas.
 - Unidades: /roms y /roms2 si son distintos, montajes aprobados, espacio disponible, estado, acceso bajo demanda. Mostrar alias sin duplicar tamaños. Otras raíces de solo lectura salvo autorización explícita.
 - Tipos: propuesta para versión posterior; si no se implementa aún, L1/R1 recorren solo pantallas disponibles.
-- Información/contexto: detalles, marcar, refrescar carpeta (inmediato o recursivo explícito), abrir en vista alternativa y eliminar cuando autorizado. Renombrar/mover quedan fuera del MVP.
+- Información/contexto desde Y: detalles, marcar, «Actualizar directorio» (actualización recursiva explícita de carpeta seleccionada o abierta) y «Eliminar…» cuando la plataforma ofrece las protecciones requeridas. Renombrar/mover quedan fuera del MVP.
 - Ajustes: perfil de control, selector de raíces, modo de indexación, reescaneo, limpiar caché propio, información de versión y salida.
 - Escaneo: progreso (conteo, ruta actual resumida, tamaño observado, estado; porcentaje solo si se conoce total), cancelar, visualizar snapshot sin movimientos de foco inesperados.
-- Eliminación: previsualización y confirmación con cancelación predeterminada; progreso, errores por operación y resultado real. No confundir estimación con espacio liberado medido.
+- Eliminación: previsualización de rutas, cantidad, tamaños lógico y físico estimados y permanencia. Confirmación explícita con cancelación predeterminada. Progreso real, errores por elemento y resultados parciales. La cancelación detiene trabajo pendiente y advierte que lo ya eliminado es irrecuperable. Tras la operación se actualizan índice, capacidad, mapa, lista, marcas y foco. No confundir estimación con espacio liberado medido.
 
 ## Wireframe conceptual (no arte definitivo)
 ```text
@@ -51,6 +51,7 @@ Wireframe ilustrativo, no áreas a escala ni tamaños definitivos. Buscar legibi
 - Foco por D-pad: considerar semiplano direccional, solapamiento perpendicular y distancia, con desempate determinista. Sin vecino válido se conserva el foco. No hay salto circular.
 - Mantener foco al cambiar mapa/lista o refrescar, preferir mismo NodeId; si desaparece, seleccionar vecino o padre válido. Distinguir claramente foco, marca y estado inaccesible mediante borde/forma además de color.
 - Profundidad aumenta subdivisiones sin escanear automáticamente todos los descendientes; indicar ramas incompletas y ofrecer refresco explícito.
+- «Actualizar directorio» recorre recursivamente solo la carpeta elegida y muestra progreso y cancelación. No inicia una reconstrucción total del volumen.
 - Selección múltiple y foco son independientes. Definir marcas dentro de una raíz/volumen (MVP); limpiar o pedir confirmación al cambiar volumen. Evitar contabilizar hijo y su ancestro dos veces.
 - Ninguna pulsación directa borra datos. Propuesta: elegir Eliminar en Y, ver previsualización, enfocar Confirmar, soltar A previo y mantener A 2 s, B cancela; no aceptar auto-repetición como confirmación. Accesibilidad y tiempo pueden ajustarse después.
 

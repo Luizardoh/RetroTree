@@ -22,6 +22,8 @@ pub struct Node {
     pub complete: bool,
     pub counted: bool,
     pub(crate) link_identity: Option<FileIdentity>,
+    /// Last observed identity when the adapter provides it.
+    pub(crate) identity: Option<FileIdentity>,
     pub(crate) own_complete: bool,
     pub verified_at: Option<u64>,
 }
@@ -119,6 +121,7 @@ impl Index {
                 complete: true,
                 counted: true,
                 link_identity: None,
+                identity: None,
                 own_complete: true,
                 verified_at: None,
             }],
@@ -129,6 +132,36 @@ impl Index {
 
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
+    }
+
+    pub fn observed_entry(&self, path: &std::path::Path) -> Option<Entry> {
+        let id = self.find(path)?;
+        let node = &self.nodes[id as usize];
+        Some(Entry {
+            name: node.name.clone(),
+            kind: node.kind,
+            logical: (node.kind == crate::storage::EntryKind::File).then_some(node.logical),
+            allocated: (node.kind == crate::storage::EntryKind::File)
+                .then_some(node.allocated)
+                .flatten(),
+            identity: node.identity,
+            links: node.link_identity.map(|_| 2),
+            modified_ns: node.modified_ns,
+        })
+    }
+
+    pub fn subtree_entries(&self, id: NodeId) -> u64 {
+        let mut count = 0u64;
+        let mut pending = vec![id];
+        while let Some(current) = pending.pop() {
+            count = count.saturating_add(1);
+            let mut child = self.nodes[current as usize].first_child;
+            while child != NONE {
+                pending.push(child);
+                child = self.nodes[child as usize].next_sibling;
+            }
+        }
+        count
     }
 
     /// Reconstruct a relative path only when a directory must be opened.
@@ -206,6 +239,7 @@ impl Index {
             } else {
                 None
             },
+            identity: entry.identity,
             own_complete: !matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
                 && (entry.kind != EntryKind::File || entry.logical.is_some()),
             verified_at: None,
@@ -250,6 +284,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn entry(name: &str, kind: EntryKind, logical: Option<u64>, allocated: Option<u64>) -> Entry {
         Entry {
@@ -294,5 +329,34 @@ mod tests {
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].name, "large");
         assert_eq!(top[0].logical, 8);
+    }
+
+    #[test]
+    fn observed_identity_is_retained_for_delete_revalidation() {
+        let mut index = Index::new("root".into());
+        let identity = FileIdentity {
+            volume: 3,
+            file: 17,
+        };
+        index.add(
+            0,
+            Entry {
+                name: "single.rom".into(),
+                kind: EntryKind::File,
+                logical: Some(8),
+                allocated: Some(8),
+                identity: Some(identity),
+                links: Some(1),
+                modified_ns: Some(5),
+            },
+            true,
+        );
+        assert_eq!(
+            index
+                .observed_entry(Path::new("single.rom"))
+                .unwrap()
+                .identity,
+            Some(identity)
+        );
     }
 }

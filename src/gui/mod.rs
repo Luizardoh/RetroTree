@@ -7,7 +7,7 @@ use render::{ACCENT, BG, MUTED, PANEL, Text, WARN, WHITE, fill, format_size, out
 use retrotree::browser::{Browser, Tab};
 use retrotree::filesystem::cache::{Mode, Session};
 use retrotree::filesystem::index::NodeId;
-use retrotree::storage::EntryKind;
+use retrotree::storage::{DeleteTarget, EntryKind};
 use retrotree::treemap::{self, Block, Direction, Rect, Target};
 use sdl2::{
     controller::{Axis, Button},
@@ -47,6 +47,7 @@ enum Command {
     Open,
     Mark,
     Verify(bool),
+    Delete,
     Mode(Mode),
     Rebuild,
     Reload,
@@ -64,6 +65,7 @@ impl Command {
             Self::Mark => "check_box_outline_blank",
             Self::Verify(false) => "search",
             Self::Verify(true) | Self::Rebuild => "refresh",
+            Self::Delete => "delete",
             Self::Mode(_) => "settings",
             Self::Reload | Self::Compact => "database",
             Self::Cancel => "close",
@@ -74,6 +76,7 @@ impl Command {
 enum Modal {
     Menu(String, Vec<(String, Command)>, usize),
     Info(Vec<String>, usize),
+    DeleteConfirm(Vec<DeleteTarget>, Vec<String>, usize),
 }
 #[derive(Clone)]
 struct Visual {
@@ -286,14 +289,16 @@ impl App {
             Job::Open(_, false) => "Cargando o escaneando…",
             Job::Update(_, true) => "Actualizando índice…",
             Job::Update(_, false) => "Comprobando cambios…",
+            Job::Delete(_) => "Eliminando…",
             Job::Compact => "Compactando caché…",
         };
-        self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact) {
+        self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact | Job::Delete(..)) {
             self.session.as_ref().map(|s| {
                 self.browser.checkpoint(
                     &s.index,
                     match &job {
                         Job::Update(p, _) => Some(p.as_path()),
+                        Job::Delete(_) => Some(std::path::Path::new("")),
                         _ => None,
                     },
                 )
@@ -338,6 +343,29 @@ impl App {
                 result.error
             }
             .unwrap_or_else(|| "Operación completada".into());
+            if result.operation_cancelled {
+                self.message = "Cancelada; los elementos ya eliminados son permanentes".into();
+            }
+            if !result.operation_errors.is_empty() {
+                self.notice = Some(
+                    result
+                        .operation_errors
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+                if !result.operation_cancelled {
+                    self.message = format!(
+                        "Operación parcial · {} error(es)",
+                        result.operation_errors.len()
+                    );
+                }
+                let mut lines = vec!["Errores individuales de la operación".into()];
+                lines.extend(result.operation_errors.iter().cloned());
+                self.modal = Some(Modal::Info(lines, 0));
+            }
             if let Some(s) = &self.session {
                 let desired = if self.metric_chosen {
                     self.metrics.metric
@@ -625,16 +653,102 @@ impl App {
         }
     }
     fn context(&mut self) {
-        self.modal = Some(Modal::Menu(
-            "Elemento".into(),
-            vec![
-                ("Información".into(), Command::Info),
-                ("Ordenar por nombre/tamaño".into(), Command::Sort),
-                ("Abrir".into(), Command::Open),
-                ("Marcar / desmarcar".into(), Command::Mark),
-                ("Verificar".into(), Command::Verify(false)),
-                ("Reescanear directorio".into(), Command::Verify(true)),
-            ],
+        let mut items = vec![
+            ("Información".into(), Command::Info),
+            ("Ordenar por nombre/tamaño".into(), Command::Sort),
+            ("Abrir".into(), Command::Open),
+            ("Marcar / desmarcar".into(), Command::Mark),
+            ("Verificar".into(), Command::Verify(false)),
+            ("Actualizar directorio".into(), Command::Verify(true)),
+        ];
+        if retrotree::storage::supports_safe_deletion() {
+            items.push(("Eliminar…".into(), Command::Delete));
+        }
+        self.modal = Some(Modal::Menu("Elemento".into(), items, 0));
+    }
+    fn confirm_delete(&mut self) {
+        if !retrotree::storage::supports_safe_deletion() {
+            self.notice =
+                Some("La eliminación segura no está disponible en esta plataforma".into());
+            return;
+        }
+        let Some(session) = &self.session else { return };
+        let selected = if self.browser.marks.is_empty() {
+            match &self.browser.focus {
+                Some(Target::Node(id)) => vec![session.index.relative_path(*id)],
+                _ => Vec::new(),
+            }
+        } else {
+            self.browser.marks.iter().cloned().collect()
+        };
+        let paths = retrotree::browser::normalize_selected_paths(selected);
+        if paths.is_empty() {
+            self.notice = Some("Seleccione un archivo o una carpeta real".into());
+            return;
+        }
+        if paths.len() > 128 {
+            self.notice = Some("Elija como máximo 128 elementos por operación".into());
+            return;
+        }
+        let targets: Vec<_> = paths
+            .iter()
+            .filter_map(|path| {
+                let id = session.index.find(path)?;
+                let entry = session.index.observed_entry(path)?;
+                matches!(entry.kind, EntryKind::File | EntryKind::Directory)
+                    .then(|| DeleteTarget {
+                        path: path.clone(),
+                        kind: entry.kind,
+                        identity: entry.identity,
+                        modified_ns: entry.modified_ns,
+                    })
+                    .map(|target| (id, target))
+            })
+            .collect();
+        if targets.is_empty() {
+            self.notice =
+                Some("Las agrupaciones virtuales y elementos especiales no se eliminan".into());
+            return;
+        }
+        let mut count = 0u64;
+        let mut logical = 0u128;
+        let mut allocated = Some(0u128);
+        let mut lines = vec![
+            format!(
+                "Se eliminarán {} elemento(s) seleccionado(s)",
+                targets.len()
+            ),
+            "La eliminación es permanente. No hay papelera.".into(),
+        ];
+        for (id, target) in &targets {
+            let node = &session.index.nodes()[*id as usize];
+            count = count.saturating_add(session.index.subtree_entries(*id));
+            logical = logical.saturating_add(u128::from(node.logical));
+            allocated =
+                allocated.and_then(|sum| node.allocated.map(|n| sum.saturating_add(u128::from(n))));
+            lines.push(
+                session
+                    .scope
+                    .logical_root
+                    .join(&target.path)
+                    .display()
+                    .to_string(),
+            );
+        }
+        lines.push(format!(
+            "Cantidad estimada, incluidos descendientes: {count}"
+        ));
+        lines.push(format!("Espacio lógico estimado: {}", format_size(logical)));
+        lines.push(format!(
+            "Espacio físico estimado: {}",
+            allocated
+                .map(format_size)
+                .unwrap_or_else(|| "no disponible".into())
+        ));
+        lines.push("El espacio libre final se consultará al terminar; puede variar".into());
+        self.modal = Some(Modal::DeleteConfirm(
+            targets.into_iter().map(|(_, target)| target).collect(),
+            lines,
             0,
         ));
     }
@@ -739,10 +853,15 @@ impl App {
             Command::Info => self.info(),
             Command::Open => self.open(),
             Command::Mark => self.mark(),
+            Command::Delete => self.confirm_delete(),
             Command::Cancel => {
                 if let Some(w) = &self.worker {
                     w.cancel();
-                    self.message = "Cancelando".into();
+                    self.message = if self.activity == "Eliminando…" {
+                        "Cancelando; lo eliminado no se recupera".into()
+                    } else {
+                        "Cancelando".into()
+                    };
                 }
             }
             Command::Exit => self.request_exit(),
@@ -797,14 +916,25 @@ impl App {
                     self.modal = None;
                     self.command(command);
                 }
-                (Modal::Info(lines, offset), Action::Down) => {
+                (
+                    Modal::Info(lines, offset) | Modal::DeleteConfirm(_, lines, offset),
+                    Action::Down,
+                ) => {
                     let view = modal_layout(width, height, font, lines.len(), *offset);
                     *offset = (view.start + 1).min(lines.len().saturating_sub(view.visible));
                 }
-                (Modal::Info(lines, offset), Action::Up) => {
+                (
+                    Modal::Info(lines, offset) | Modal::DeleteConfirm(_, lines, offset),
+                    Action::Up,
+                ) => {
                     *offset = modal_layout(width, height, font, lines.len(), *offset)
                         .start
                         .saturating_sub(1);
+                }
+                (Modal::DeleteConfirm(targets, _, _), Action::A) => {
+                    let targets = targets.clone();
+                    self.modal = None;
+                    self.start(Job::Delete(targets));
                 }
                 (_, Action::B | Action::Start) => self.modal = None,
                 _ => {}
@@ -826,7 +956,11 @@ impl App {
             Action::B => {
                 if let Some(w) = &self.worker {
                     w.cancel();
-                    self.message = "Cancelando".into();
+                    self.message = if self.activity == "Eliminando…" {
+                        "Cancelando; lo eliminado no se recupera".into()
+                    } else {
+                        "Cancelando".into()
+                    };
                 } else if self.browser.tab == Tab::Units {
                     self.browser.tab = Tab::Map;
                     self.dirty = true;
@@ -924,8 +1058,11 @@ impl App {
         if self.width != w || self.height != h {
             self.width = w;
             self.height = h;
-            if let Some(Modal::Info(lines, offset)) = &mut self.modal {
-                *offset = modal_layout(w, h, frame(w, h).font, lines.len(), *offset).start;
+            match &mut self.modal {
+                Some(Modal::Info(lines, offset)) | Some(Modal::DeleteConfirm(_, lines, offset)) => {
+                    *offset = modal_layout(w, h, frame(w, h).font, lines.len(), *offset).start;
+                }
+                _ => {}
             }
             self.dirty = true;
         }
@@ -1266,11 +1403,20 @@ impl App {
         }
         let footer = if let Some(w) = &self.worker {
             let p = w.progress.lock().unwrap_or_else(|e| e.into_inner());
-            format!(
-                "B Cancelar · {} entradas · {} ms",
-                p.entries,
-                self.started.elapsed().as_millis()
-            )
+            if self.activity == "Eliminando…" {
+                format!(
+                    "B Cancelar · {} archivos · {} carpetas · {} ms",
+                    p.files,
+                    p.directories,
+                    self.started.elapsed().as_millis()
+                )
+            } else {
+                format!(
+                    "B Cancelar · {} entradas · {} ms",
+                    p.entries,
+                    self.started.elapsed().as_millis()
+                )
+            }
         } else if let Some(error) = &self.notice {
             format!("Error: {error} · Start: estado")
         } else {
@@ -1373,6 +1519,12 @@ impl App {
                     None,
                     *offset,
                 ),
+                Modal::DeleteConfirm(_, lines, offset) => (
+                    "Confirmar eliminación permanente",
+                    lines.iter().map(String::as_str).collect(),
+                    None,
+                    *offset,
+                ),
             };
             let initial = modal_layout(self.width, self.height, f.font, lines.len(), offset);
             let offset = selected.map_or(offset, |i| i.saturating_sub(initial.visible / 2));
@@ -1432,7 +1584,9 @@ impl App {
             }
             t.draw(
                 c,
-                if selected.is_some() {
+                if matches!(modal, Modal::DeleteConfirm(..)) {
+                    "A eliminar permanentemente · B volver"
+                } else if selected.is_some() {
                     "A seleccionar · B / Start cerrar"
                 } else {
                     "B / Start cerrar"
@@ -1946,6 +2100,27 @@ mod tests {
         assert!(edges.press(1, 0, 16_000));
         edges.remove(1);
         assert!(edges.press(1, 0, 16_000));
+    }
+
+    #[test]
+    fn context_menu_offers_directory_refresh_and_gates_delete_by_platform() {
+        let mut app = App::new(None, None, 640, 480);
+        app.context();
+        let Some(Modal::Menu(_, items, _)) = &app.modal else {
+            panic!("context menu missing")
+        };
+        assert!(
+            items
+                .iter()
+                .any(|(label, command)| label == "Actualizar directorio"
+                    && matches!(command, Command::Verify(true)))
+        );
+        assert_eq!(
+            items
+                .iter()
+                .any(|(_, command)| matches!(command, Command::Delete)),
+            retrotree::storage::supports_safe_deletion()
+        );
     }
     #[test]
     fn index_update_rebuilds_active_scene() {
