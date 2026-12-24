@@ -27,7 +27,7 @@ El crate sdl2 0.38.0 usa bundled y static-link en Windows. En Linux se enlaza di
 
 ## Validación continua
 
-`.github/workflows/code-validation.yml` ejecuta en matriz Windows x64 y Linux x86_64, usando el canal fijado en `rust-toolchain.toml`. Usa SDL2 bundled/static en Windows y `libsdl2-dev` más pkg-config en Linux. Cachea dependencias y artefactos Cargo por sistema operativo, lockfile y versión de Rust. El fail-fast de la matriz está desactivado para conservar los diagnósticos de ambas plataformas. Ejecuta fmt, Clippy con todos los targets y pruebas bloqueadas. No repite `cargo check`, porque Clippy ya compila esos targets. Este flujo no construye ni publica paquetes. El workflow ARM64 mantiene sus compilaciones nativas, validación ABI y empaquetado.
+`.github/workflows/code-validation.yml` ejecuta en Ubuntu Linux x86_64, usando el canal fijado en `rust-toolchain.toml` y SDL2 del sistema mediante `libsdl2-dev` y pkg-config. Cachea dependencias y artefactos Cargo por lockfile y versión de Rust. Ejecuta fmt, Clippy con todos los targets y pruebas bloqueadas. No repite `cargo check`, porque Clippy ya compila esos targets. Windows se valida localmente cuando corresponda. Este flujo no construye ni publica paquetes. El workflow ARM64 mantiene sus compilaciones nativas, validación ABI y empaquetado.
 
 La interfaz de fase 4 usa fontdue y DejaVu Sans. Las notificaciones y compresión siguen pendientes. La opción bundled requiere compilador C/C++ y CMake. No fijar una ruta de instalación en código.
 

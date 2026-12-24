@@ -348,6 +348,6 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 
 ### CI multiplataforma de código
 
-- Añadido `.github/workflows/code-validation.yml`, activado por push, pull request y despacho manual. Su matriz Windows x64/Linux x86_64 usa `fail-fast: false`, cache Cargo aislada por SO, lockfile y toolchain, SDL2 bundled en Windows y dependencias del sistema en Linux.
-- La matriz ejecuta fmt, Clippy bloqueado sobre todos los targets y todas las pruebas. No incluye un `cargo check` duplicado, porque Clippy compila ya esos mismos targets. El workflow no empaqueta ni publica.
+- Añadido `.github/workflows/code-validation.yml`, activado por push, pull request y despacho manual. Se ejecuta solo en Ubuntu Linux x86_64, cachea Cargo según lockfile/toolchain y usa SDL2 del sistema. Windows se valida localmente cuando corresponda.
+- El job ejecuta fmt, Clippy bloqueado sobre todos los targets y todas las pruebas. No incluye un `cargo check` duplicado, porque Clippy compila ya esos mismos targets. El workflow no empaqueta ni publica.
 - `rocknix-arm64.yml` permanece sin cambios. Conserva la compilación ARM64, las pruebas nativas, comprobación ABI y generación de distribuciones.

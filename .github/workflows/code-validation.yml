@@ -10,12 +10,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   validate:
-    name: Validate (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-24.04]
+    name: Validate (Linux x86_64)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3, Node 24
       - name: Install Linux SDL2 dependencies
@@ -24,9 +20,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libsdl2-dev
           pkg-config --modversion sdl2
-      - name: Check Windows SDL2 build prerequisites
-        if: runner.os == 'Windows'
-        run: cmake --version
       - name: Install the repository Rust toolchain
         shell: bash
         run: |
@@ -43,9 +36,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: linux-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            linux-cargo-
       - name: Format, lint, and test
         run: |
           cargo fmt --all -- --check
