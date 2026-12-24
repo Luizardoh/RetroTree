@@ -338,3 +338,10 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Windows con `CARGO_HOME=.cargo-home`: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace -- --nocapture` (111 pruebas) y `cargo build --offline --locked --workspace --release` pasaron.
 - Se ejecutó un smoke offline de `scripts/package-manager.py` con fixtures ELF AArch64 temporales. El ZIP offline contiene el TAR de la versión Cargo actual (`0.1.0-alpha.1`) y el payload exacto del analizador entregado al empaquetador. El workflow proporciona en ese argumento el binario release ARM64 generado desde este código.
 - Estado: implementación registrada para cierre provisional; pendiente validación Linux/ARM64 y en hardware real. Quedan por revisar allí la ventana de carrera entre revalidación y `unlinkat` y la ejecución solo dentro de una carpeta temporal de la XF40H. Sin push ni publicación.
+
+### Validación Linux del backend de fase 5
+
+- Las pruebas Linux pasaron los callbacks de `Vec::push` como métodos y el compilador de ARM64 reportó E0615. Se sustituyeron por clausuras explícitas que satisfacen `FnMut(DeleteProgress)`.
+- Añadido al workflow Experimental ROCKNIX ARM64 un job Linux x86_64 independiente que ejecuta fmt, `cargo check`, Clippy con `-D warnings` y las pruebas del workspace. El job ARM64 de compilación, ABI y empaquetado permanece intacto.
+- Revisión estática contra rustix 1.1.6 de Cargo.lock: `st_mtime_nsec` es `c_ulong`, de 64 bits en ARM64 y de 32 bits en ARM32. La conversión emplea `widen_unsigned`, sin reducción de rango, y conserva la aritmética temporal comprobada.
+- En Windows, formato, Clippy, 111 pruebas y release offline/locked pasaron. No se pudo compilar ni ejecutar la cfg Linux localmente porque solo está instalado `x86_64-pc-windows-msvc`; la comprobación efectiva queda delegada al nuevo job Linux y al workflow ARM64.

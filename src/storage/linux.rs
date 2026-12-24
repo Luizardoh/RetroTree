@@ -336,9 +336,11 @@ mod tests {
         let directory = target(&root, Path::new("nested"), EntryKind::Directory);
         let cancel = AtomicBool::new(false);
         let mut updates = Vec::new();
-        storage.delete(&file, &cancel, &mut updates.push).unwrap();
+        storage
+            .delete(&file, &cancel, &mut |update| updates.push(update))
+            .unwrap();
         let report = storage
-            .delete(&directory, &cancel, &mut updates.push)
+            .delete(&directory, &cancel, &mut |update| updates.push(update))
             .unwrap();
         assert!(!root.join("one.rom").exists());
         assert!(!root.join("nested").exists());
