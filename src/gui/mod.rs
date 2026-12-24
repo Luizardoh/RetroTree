@@ -633,7 +633,7 @@ impl App {
                 ("Abrir".into(), Command::Open),
                 ("Marcar / desmarcar".into(), Command::Mark),
                 ("Verificar".into(), Command::Verify(false)),
-                ("Actualizar rama".into(), Command::Verify(true)),
+                ("Reescanear directorio".into(), Command::Verify(true)),
             ],
             0,
         ));
