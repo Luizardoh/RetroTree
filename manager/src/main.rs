@@ -44,6 +44,8 @@ enum Dialog {
     Message(Vec<String>),
     Packages(Vec<Package>),
     Confirm(Preview, Option<VerifiedPackage>),
+    UninstallChoice,
+    EraseAllConfirm(Preview),
     Settings,
     Local(LocalInventory),
     LocalActions(LocalEntry),
@@ -324,6 +326,15 @@ impl App {
             })())
         });
     }
+    fn prepare_uninstall(&mut self, operation: Operation) {
+        self.start(move |backend, _, _| {
+            Response::Preview(
+                backend
+                    .preview(operation, None)
+                    .map(|preview| (preview, None)),
+            )
+        });
+    }
     fn items(&self) -> Vec<(Item, &'static str)> {
         if self.installation.recovery_pending {
             return vec![
@@ -356,7 +367,7 @@ impl App {
                 InstallationState::ManualUnknownVersion | InstallationState::ManualKnownVersion
             )
         {
-            items.push((Item::Uninstall, "Desinstalar"));
+            items.push((Item::Uninstall, "Desinstalar…"));
         }
         items.push((Item::Exit, "Salir"));
         items
@@ -372,6 +383,10 @@ impl App {
                 self.start(|backend, cancel, report| {
                     Response::Inventory(backend.inventory(&cancel, report.as_ref()))
                 });
+            }
+            Item::Uninstall => {
+                self.scroll = 0;
+                self.dialog = Some(Dialog::UninstallChoice);
             }
             Item::Versions => {
                 let channel = self.channel.clone();
@@ -399,7 +414,9 @@ impl App {
                     Item::Reinstall => Operation::Reinstall,
                     Item::MigrateManual => Operation::MigrateManual,
                     Item::Repair => Operation::Repair,
-                    Item::Uninstall => Operation::Uninstall,
+                    Item::Uninstall => {
+                        unreachable!("la desinstalación abre selección de modalidad")
+                    }
                     Item::Recover => Operation::Recover,
                     _ => unreachable!(),
                 };
@@ -531,11 +548,44 @@ impl App {
                         self.dialog = Some(Dialog::Settings);
                     }
                 },
+                Dialog::UninstallChoice => match action {
+                    Input::Back => self.scroll = 0,
+                    Input::Accept => {
+                        let operation = uninstall_choice_operation(self.scroll);
+                        self.scroll = 0;
+                        self.prepare_uninstall(operation);
+                    }
+                    _ => {
+                        self.scroll = move_index(self.scroll, action, 2);
+                        self.dialog = Some(Dialog::UninstallChoice);
+                    }
+                },
+                Dialog::EraseAllConfirm(p) => match action {
+                    Input::Back => self.scroll = 0,
+                    Input::Accept => {
+                        self.critical.store(true, Ordering::Relaxed);
+                        self.start(move |backend, _, report| {
+                            Response::Done(backend.execute(&p, None, report.as_ref()), None)
+                        });
+                        self.scroll = 0;
+                    }
+                    _ => {
+                        let lines = erase_all_confirmation_lines(&p);
+                        self.scroll =
+                            move_index(self.scroll, action, wrap_dialog_lines(&lines).len());
+                        self.dialog = Some(Dialog::EraseAllConfirm(p));
+                    }
+                },
                 Dialog::Confirm(p, pkg) => match action {
                     Input::Back => {
                         self.scroll = 0;
                     }
                     Input::Accept => {
+                        if p.operation == Operation::UninstallAllData {
+                            self.scroll = 0;
+                            self.dialog = Some(Dialog::EraseAllConfirm(p));
+                            return true;
+                        }
                         self.critical.store(true, Ordering::Relaxed);
                         let retention = self.retention;
                         self.start(move |backend, _, report| {
@@ -761,8 +811,27 @@ fn operation_label(operation: Operation) -> &'static str {
         Operation::MigrateManual => "Migrar instalación manual",
         Operation::Repair => "Reparar",
         Operation::Uninstall => "Desinstalar",
+        Operation::UninstallAllData => "Eliminar todos los datos de RetroTree",
         Operation::Recover => "Recuperar instalación",
     }
+}
+fn uninstall_choice_operation(selected: usize) -> Operation {
+    if selected == 1 {
+        Operation::UninstallAllData
+    } else {
+        Operation::Uninstall
+    }
+}
+fn erase_all_confirmation_lines(preview: &Preview) -> Vec<String> {
+    std::iter::once(format!(
+        "Confirmación adicional: {}",
+        operation_label(preview.operation)
+    ))
+    .chain(preview.description.clone())
+    .chain(std::iter::once(
+        "La próxima instalación reconstruirá el índice".into(),
+    ))
+    .collect()
 }
 fn wrap_dialog_lines(lines: &[String]) -> Vec<String> {
     const WIDTH: usize = 42;
@@ -971,6 +1040,16 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                         .chain(p.description.clone())
                         .collect(),
                 ),
+                Dialog::UninstallChoice => (
+                    "Modalidad de desinstalación",
+                    vec![
+                        "Conservar datos de usuario · recomendado".into(),
+                        "Eliminar todos los datos de RetroTree".into(),
+                    ],
+                ),
+                Dialog::EraseAllConfirm(p) => {
+                    ("Confirmación adicional", erase_all_confirmation_lines(p))
+                }
                 Dialog::Settings => (
                     "Configuración",
                     vec![
@@ -1045,7 +1124,10 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                 ),
             }
         };
-        let lines = if matches!(app.dialog, Some(Dialog::Message(_) | Dialog::Confirm(_, _))) {
+        let lines = if matches!(
+            app.dialog,
+            Some(Dialog::Message(_) | Dialog::Confirm(_, _) | Dialog::EraseAllConfirm(_))
+        ) {
             wrap_dialog_lines(&lines)
         } else {
             lines
@@ -1072,12 +1154,20 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
         )?;
         let offset = if matches!(
             app.dialog,
-            Some(Dialog::Packages(_) | Dialog::Local(_) | Dialog::LocalActions(_))
+            Some(
+                Dialog::Packages(_)
+                    | Dialog::Local(_)
+                    | Dialog::LocalActions(_)
+                    | Dialog::UninstallChoice
+            )
         ) {
             app.scroll
                 .saturating_sub(count.saturating_sub(1))
                 .min(lines.len().saturating_sub(count))
-        } else if matches!(app.dialog, Some(Dialog::Message(_) | Dialog::Confirm(_, _))) {
+        } else if matches!(
+            app.dialog,
+            Some(Dialog::Message(_) | Dialog::Confirm(_, _) | Dialog::EraseAllConfirm(_))
+        ) {
             app.scroll.min(lines.len().saturating_sub(count))
         } else {
             0
@@ -1086,7 +1176,12 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
             let selected = (matches!(app.dialog, Some(Dialog::Settings)) && app.scroll == i)
                 || (matches!(
                     app.dialog,
-                    Some(Dialog::Packages(_) | Dialog::Local(_) | Dialog::LocalActions(_))
+                    Some(
+                        Dialog::Packages(_)
+                            | Dialog::Local(_)
+                            | Dialog::LocalActions(_)
+                            | Dialog::UninstallChoice
+                    )
                 ) && app.scroll == i + offset);
             t.draw(
                 c,
@@ -1351,5 +1446,15 @@ mod tests {
         ]);
         assert!(wrapped.len() > 1);
         assert!(wrapped.iter().all(|line| line.chars().count() <= 42));
+    }
+    #[test]
+    fn uninstall_choices_default_to_preserving_data_and_back_cancels() {
+        assert_eq!(uninstall_choice_operation(0), Operation::Uninstall);
+        assert_eq!(uninstall_choice_operation(1), Operation::UninstallAllData);
+        let mut app = App::new(true);
+        app.pending = None;
+        app.dialog = Some(Dialog::UninstallChoice);
+        assert!(app.action(Input::Back));
+        assert!(app.dialog.is_none());
     }
 }

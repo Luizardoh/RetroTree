@@ -111,23 +111,36 @@ impl Installer for Demo {
     }
     fn preview(&self, operation: Operation, package: Option<&VerifiedPackage>) -> Result<Preview> {
         let (present, revision) = *self.state.lock().map_err(|e| e.to_string())?;
-        if operation != Operation::Uninstall && package.is_none() {
+        let uninstall = matches!(
+            operation,
+            Operation::Uninstall | Operation::UninstallAllData
+        );
+        if !uninstall && package.is_none() {
             return Err("Falta paquete verificado".into());
         }
-        if (operation == Operation::Install) == present && operation != Operation::Uninstall {
+        if (operation == Operation::Install) == present && !uninstall {
             return Err("Estado de instalación incompatible".into());
         }
-        if operation == Operation::Uninstall && !present {
+        if uninstall && !present {
             return Err("No hay instalación".into());
         }
         Ok(Preview {
             operation,
             revision: revision.to_string(),
-            description: vec![
-                "Simulación en memoria".into(),
-                "La caché y configuración se conservan".into(),
-                "No se modificará el dispositivo".into(),
-            ],
+            description: if operation == Operation::UninstallAllData {
+                vec![
+                    "Simulación en memoria".into(),
+                    "Se eliminarían los datos de caché".into(),
+                    "Las preferencias y paquetes locales se conservan".into(),
+                    "No se modificará el dispositivo".into(),
+                ]
+            } else {
+                vec![
+                    "Simulación en memoria".into(),
+                    "La caché y configuración se conservan".into(),
+                    "No se modificará el dispositivo".into(),
+                ]
+            },
         })
     }
     fn execute(
@@ -140,7 +153,11 @@ impl Installer for Demo {
         if state.1.to_string() != preview.revision {
             return Err("Vista previa obsoleta".into());
         }
-        if preview.operation != Operation::Uninstall && package.is_none() {
+        if !matches!(
+            preview.operation,
+            Operation::Uninstall | Operation::UninstallAllData
+        ) && package.is_none()
+        {
             return Err("Falta paquete".into());
         }
         report(Progress {
@@ -148,7 +165,10 @@ impl Installer for Demo {
             bytes: 0,
             total: None,
         });
-        state.0 = preview.operation != Operation::Uninstall;
+        state.0 = !matches!(
+            preview.operation,
+            Operation::Uninstall | Operation::UninstallAllData
+        );
         state.1 += 1;
         report(Progress {
             stage: Stage::Complete,
@@ -179,6 +199,35 @@ mod tests {
         let removal = demo.preview(Operation::Uninstall, None).unwrap();
         demo.execute(&removal, None, &report).unwrap();
         assert!(!demo.inspect().unwrap().present);
+    }
+    #[test]
+    fn demo_previews_both_uninstall_modes() {
+        let demo = Demo::default();
+        let cancel = Cancellation::default();
+        let report = |_: Progress| {};
+        let package = demo.local(&Channel::Alpha).unwrap().remove(0);
+        let verified = demo.verify(&package, &cancel, &report).unwrap();
+        let install = demo.preview(Operation::Install, Some(&verified)).unwrap();
+        demo.execute(&install, Some(&verified), &report).unwrap();
+        for operation in [Operation::Uninstall, Operation::UninstallAllData] {
+            let preview = demo.preview(operation, None).unwrap();
+            assert_eq!(preview.operation, operation);
+            if operation == Operation::UninstallAllData {
+                assert!(
+                    preview
+                        .description
+                        .iter()
+                        .any(|line| line.contains("caché"))
+                );
+            } else {
+                assert!(
+                    preview
+                        .description
+                        .iter()
+                        .any(|line| line.contains("conservan"))
+                );
+            }
+        }
     }
     #[test]
     fn cancelled_verification_stops() {

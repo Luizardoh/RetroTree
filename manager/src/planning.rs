@@ -55,6 +55,7 @@ pub fn plan(
         | Operation::MigrateManual
         | Operation::Repair
         | Operation::Uninstall
+        | Operation::UninstallAllData
             if !exists =>
         {
             return Err("No hay instalación".into());
@@ -93,7 +94,10 @@ pub fn plan(
             "Instalación manual detectada. Use «Migrar instalación manual» para continuar.".into(),
         );
     }
-    if operation == Operation::Uninstall {
+    if matches!(
+        operation,
+        Operation::Uninstall | Operation::UninstallAllData
+    ) {
         return Ok(COMPONENTS
             .into_iter()
             .zip(files)
@@ -242,5 +246,23 @@ mod tests {
         let changes = plan(Operation::Uninstall, files, Some("1.0.0"), None).unwrap();
         assert_eq!(changes.len(), 4);
         assert!(!changes.contains(&Change::Remove(Component::ToolsLauncher)));
+    }
+    #[test]
+    fn both_uninstall_modes_block_foreign_files_and_remove_only_owned_components() {
+        for operation in [Operation::Uninstall, Operation::UninstallAllData] {
+            let mut states = [FileState::Owned; 5];
+            states[2] = FileState::Foreign;
+            let error = plan(operation, states, Some("1.0.0"), None).unwrap_err();
+            assert!(error.contains("autostart/090-retrotree"));
+
+            states[2] = FileState::Missing;
+            let changes = plan(operation, states, Some("1.0.0"), None).unwrap();
+            assert_eq!(changes.len(), 4);
+            assert!(!changes.contains(&Change::Remove(Component::Autostart)));
+            assert!(changes.iter().all(|change| match change {
+                Change::Remove(component) => COMPONENTS.contains(component),
+                Change::Write(_) => false,
+            }));
+        }
     }
 }

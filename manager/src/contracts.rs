@@ -60,6 +60,7 @@ pub enum Operation {
     MigrateManual,
     Repair,
     Uninstall,
+    UninstallAllData,
     Recover,
 }
 

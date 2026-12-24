@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::{fs::MetadataExt, io::AsRawFd},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -24,6 +24,8 @@ const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 const MAX: u64 = 128 * 1024 * 1024;
+const MAX_CACHE_FILES: usize = 512;
+const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 struct Disk {
@@ -77,8 +79,14 @@ impl Disk {
             Slot::Part(Part::Autostart) => ("autostart", "090-retrotree".into()),
             Slot::Part(Part::ToolsLauncher) => ("modules", "RetroTree.sh".into()),
             Slot::Part(Part::Receipt) => (".retrotree-manager", "installed.json".into()),
+            Slot::Part(Part::AnalyzerCacheFile(name)) if recognized_cache_file(&name) => {
+                ("retrotree/cache", name)
+            }
+            Slot::Part(Part::AnalyzerCacheFile(_)) | Slot::Part(Part::AnalyzerCacheDirectory) => {
+                return Err(io::Error::other("Ruta de caché no permitida"));
+            }
             Slot::Journal => (".retrotree-manager", "journal.json".into()),
-            Slot::Backup(i) if i < 5 => (".retrotree-manager", format!("backup-{i}")),
+            Slot::Backup(i) if i < 1024 => (".retrotree-manager", format!("backup-{i}")),
             _ => return Err(io::Error::other("Slot inválido")),
         })
     }
@@ -110,10 +118,128 @@ impl Disk {
         }
         Ok(())
     }
+    fn cache_dir(&self, create: bool) -> Result<Option<OwnedFd>> {
+        let Some(retro) = self.dir("retrotree", false).map_err(err)? else {
+            return Ok(None);
+        };
+        match rfs::openat2(&retro, "cache", DIR, Mode::empty(), RESOLVE) {
+            Ok(fd) => Ok(Some(fd)),
+            Err(rustix::io::Errno::NOENT) if !create => Ok(None),
+            Err(rustix::io::Errno::NOENT) => {
+                match rfs::mkdirat(&retro, "cache", Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(err(e)),
+                }
+                rfs::fsync(&retro).map_err(err)?;
+                rfs::openat2(&retro, "cache", DIR, Mode::empty(), RESOLVE)
+                    .map(Some)
+                    .map_err(err)
+            }
+            Err(e) => Err(err(e)),
+        }
+    }
+}
+fn recognized_cache_file(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("rt-") else {
+        return false;
+    };
+    let Some((key, suffix)) = rest.split_once('.') else {
+        return false;
+    };
+    key.len() == 16
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && matches!(suffix, "rtc" | "lock")
+}
+#[cfg(test)]
+mod cache_path_tests {
+    use super::recognized_cache_file;
+
+    #[test]
+    fn only_exact_analyzer_cache_names_are_eligible_for_removal() {
+        for name in ["rt-0123456789abcdef.rtc", "rt-0123456789abcdef.lock"] {
+            assert!(recognized_cache_file(name));
+        }
+        for name in [
+            "preferences.json",
+            "other.rtc",
+            "rt-0123456789abcdeg.rtc",
+            "rt-0123456789abcdef.backup",
+            "rt-0123456789abcdef.rtc/child",
+        ] {
+            assert!(!recognized_cache_file(name));
+        }
+    }
+}
+fn cache_files(d: &Disk) -> Result<Vec<(String, Vec<u8>)>> {
+    let Some(dir) = d.cache_dir(false)? else {
+        return Ok(Vec::new());
+    };
+    let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
+    let entries = std::fs::read_dir(path).map_err(err)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(err)?;
+        let raw = entry.file_name();
+        let Some(name) = raw.to_str() else {
+            return Err(
+                "Conflicto en retrotree/cache: nombre no UTF-8; no se eliminó ningún archivo"
+                    .into(),
+            );
+        };
+        if !recognized_cache_file(name) {
+            return Err(format!(
+                "Conflicto en retrotree/cache/{name}: archivo desconocido; no se eliminó ningún archivo"
+            ));
+        }
+        names.push(name.to_owned());
+        if names.len() > MAX_CACHE_FILES {
+            return Err("Demasiados archivos de caché para una transacción segura; no se eliminó ningún archivo".into());
+        }
+    }
+    names.sort();
+    let mut total = 0u64;
+    let mut files = Vec::with_capacity(names.len());
+    for name in names {
+        let bytes = d
+            .read(Slot::Part(Part::AnalyzerCacheFile(name.clone())))?
+            .ok_or("La caché cambió durante la vista previa")?;
+        total = total.saturating_add(bytes.len() as u64);
+        if total > MAX_CACHE_BYTES {
+            return Err("Caché demasiado grande para respaldarla con seguridad; no se eliminó ningún archivo".into());
+        }
+        files.push((name, bytes));
+    }
+    Ok(files)
+}
+fn cache_expected_parts(
+    files: &[(String, Vec<u8>)],
+    directory: bool,
+) -> Vec<(Part, Option<String>)> {
+    let mut expected: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| {
+            (
+                Part::AnalyzerCacheFile(name.clone()),
+                Some(journal::digest(bytes)),
+            )
+        })
+        .collect();
+    if directory {
+        expected.push((Part::AnalyzerCacheDirectory, Some(journal::digest(&[]))));
+    }
+    expected
+}
+fn data_uninstall_revision(base: &str, expected: &[(Part, Option<String>)]) -> Result<String> {
+    Ok(journal::digest(
+        &serde_json::to_vec(&(base, expected)).map_err(err)?,
+    ))
 }
 impl Store for Disk {
     fn read(&self, slot: Slot) -> Result<Option<Vec<u8>>> {
-        let (dir, name) = Self::location(slot).map_err(err)?;
+        if matches!(&slot, Slot::Part(Part::AnalyzerCacheDirectory)) {
+            return Ok(self.cache_dir(false)?.map(|_| Vec::new()));
+        }
+        let (dir, name) = Self::location(slot.clone()).map_err(err)?;
         let Some(dir) = self.dir(dir, false).map_err(err)? else {
             return Ok(None);
         };
@@ -141,14 +267,24 @@ impl Store for Disk {
         Ok(Some(data))
     }
     fn write(&self, slot: Slot, data: &[u8]) -> Result<()> {
+        if matches!(&slot, Slot::Part(Part::AnalyzerCacheDirectory)) {
+            if !data.is_empty() {
+                return Err("Marcador de directorio de caché inválido".into());
+            }
+            self.cache_dir(true)?;
+            return Ok(());
+        }
         if data.len() as u64 > MAX {
             return Err("Archivo demasiado grande".into());
         }
-        let (dir, name) = Self::location(slot).map_err(err)?;
-        let fd = self
-            .dir(dir, true)
-            .map_err(err)?
-            .ok_or("Directorio ausente")?;
+        let (dir, name) = Self::location(slot.clone()).map_err(err)?;
+        let fd = if dir == "retrotree/cache" {
+            self.cache_dir(true)?.ok_or("Directorio ausente")?
+        } else {
+            self.dir(dir, true)
+                .map_err(err)?
+                .ok_or("Directorio ausente")?
+        };
         let temp = format!(
             ".retrotree-tmp-{}-{}",
             std::process::id(),
@@ -183,6 +319,16 @@ impl Store for Disk {
         result
     }
     fn remove(&self, slot: Slot) -> Result<()> {
+        if matches!(&slot, Slot::Part(Part::AnalyzerCacheDirectory)) {
+            let Some(retro) = self.dir("retrotree", false).map_err(err)? else {
+                return Ok(());
+            };
+            return match rfs::unlinkat(&retro, "cache", AtFlags::REMOVEDIR) {
+                Ok(()) => rfs::fsync(&retro).map_err(err),
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(e) => Err(err(e)),
+            };
+        }
         let (dir, name) = Self::location(slot).map_err(err)?;
         let Some(fd) = self.dir(dir, false).map_err(err)? else {
             return Ok(());
@@ -214,7 +360,7 @@ fn snapshot(d: &Disk) -> Result<(Option<String>, [FileState; 5])> {
         }
         let mut states = [FileState::Missing; 5];
         for (i, p) in Part::ALL[..4].iter().enumerate() {
-            states[i] = match d.read(Slot::Part(*p))? {
+            states[i] = match d.read(Slot::Part(p.clone()))? {
                 None => FileState::Missing,
                 Some(b) if journal::digest(&b) == r.hashes[i] => FileState::Owned,
                 Some(_) => FileState::Modified,
@@ -344,6 +490,12 @@ impl Installer for Rocknix {
         }
         let candidate = pkg.map(|p| p.package().version.as_str());
         let changes = planning::plan(op, states, version.as_deref(), candidate)?;
+        let cache = if op == Operation::UninstallAllData {
+            cache_files(&d)?
+        } else {
+            Vec::new()
+        };
+        let cache_directory = op == Operation::UninstallAllData && d.cache_dir(false)?.is_some();
         let state = firmware::installation_state(states);
         let state_label = match state {
             InstallationState::NotInstalled => "Sin instalar",
@@ -383,14 +535,28 @@ impl Installer for Rocknix {
         }
         description.push("Archivos que serán retirados:".into());
         description.extend(removed.iter().map(|path| format!("  {path}")));
+        description.extend(
+            cache
+                .iter()
+                .map(|(name, _)| format!("  retrotree/cache/{name}")),
+        );
+        if cache_directory {
+            description.push("  directorio retrotree/cache (si queda vacío)".into());
+        }
+        if matches!(op, Operation::Uninstall | Operation::UninstallAllData) {
+            description
+                .push("Directorio retrotree: se conserva; no se borra recursivamente".into());
+        }
         if removed.is_empty() {
-            description.push("  ninguno".into());
+            if cache.is_empty() && !cache_directory {
+                description.push("  ninguno".into());
+            }
         }
         description.push(
             "Conflictos: ninguno; los destinos coinciden con archivos ausentes o reconocidos"
                 .into(),
         );
-        let backups: Vec<_> = changes
+        let mut backups: Vec<_> = changes
             .iter()
             .filter_map(|change| {
                 let component = match change {
@@ -403,27 +569,88 @@ impl Installer for Rocknix {
                 .then_some(planning::relative_path(component))
             })
             .collect();
+        backups.extend(
+            cache
+                .iter()
+                .map(|(name, _)| format!("retrotree/cache/{name}")),
+        );
+        if cache_directory {
+            backups.push("retrotree/cache (directorio transaccional)".into());
+        }
         description.push("Archivos que serán respaldados:".into());
         description.extend(backups.iter().map(|path| format!("  {path}")));
         if backups.is_empty() {
             description.push("  ninguno".into());
         }
-        description.push("Caché y preferencias: se conservan intactas".into());
+        if op == Operation::UninstallAllData {
+            description.push(format!(
+                "Datos que se eliminarán: {} archivos de caché, {} bytes lógicos",
+                cache.len(),
+                cache
+                    .iter()
+                    .map(|(_, bytes)| bytes.len() as u64)
+                    .sum::<u64>()
+            ));
+            description.push("Se conservan: preferencias del Manager (preferences.json) y paquetes locales (packages/)".into());
+            description.push(
+                "Preferencias propias del analizador: no hay un archivo separado en esta versión"
+                    .into(),
+            );
+            description.push("Consecuencia: la próxima instalación reconstruirá el índice".into());
+        } else if matches!(op, Operation::Uninstall) {
+            description.push("Caché y preferencias del analizador: se conservan intactas".into());
+            description.push("Se conservan: preferencias del Manager (preferences.json), paquetes locales (packages/) y retrotree/cache".into());
+            description.push("Directorio retrotree/cache: se conserva".into());
+        } else {
+            description.push("Caché y preferencias: se conservan intactas".into());
+        }
+        let removable_bytes = if matches!(op, Operation::Uninstall | Operation::UninstallAllData) {
+            let mut total = cache
+                .iter()
+                .map(|(_, bytes)| bytes.len() as u64)
+                .sum::<u64>();
+            for component in [
+                Part::Executable,
+                Part::Launcher,
+                Part::Autostart,
+                Part::ToolsLauncher,
+                Part::Receipt,
+            ] {
+                total = total.saturating_add(
+                    d.read(Slot::Part(component))?
+                        .map_or(0, |bytes| bytes.len() as u64),
+                );
+            }
+            Some(total)
+        } else {
+            None
+        };
+        if let Some(bytes) = removable_bytes {
+            description.push(format!("Espacio lógico que se liberaría: {bytes} bytes (estimación segura por tamaño de archivo)"));
+        }
         description.push(match op {
             Operation::MigrateManual => "Consecuencia: migrar los archivos manuales reconocidos, guardar sus respaldos y registrar la versión del paquete".into(),
             Operation::Install => "Consecuencia: instalar los componentes verificados en las rutas fijas y escribir el recibo del Manager".into(),
-            Operation::Uninstall => "Consecuencia: retirar solo componentes identificados como administrados".into(),
+            Operation::Uninstall => "Consecuencia: retirar componentes administrados y conservar caché y preferencias del analizador".into(),
+            Operation::UninstallAllData => "Consecuencia: retirar componentes administrados y los archivos de caché reconocidos".into(),
             _ => "Consecuencia: sustituir solo los componentes reconocidos y registrar la transacción para recuperación".into(),
         });
+        let revision = if op == Operation::UninstallAllData {
+            let expected = cache_expected_parts(&cache, cache_directory);
+            data_uninstall_revision(&journal::revision(&d)?, &expected)?
+        } else {
+            journal::revision(&d)?
+        };
         Ok(Preview {
             operation: op,
             description,
-            revision: journal::revision(&d)?,
+            revision,
         })
     }
     fn execute(&self, p: &Preview, pkg: Option<&VerifiedPackage>, report: &Report) -> Result<()> {
         let d = Disk::open()?;
         let _lock = d.lock()?;
+        let base_revision = journal::revision(&d)?;
         let fresh = self.preview(p.operation, pkg)?;
         if fresh.revision != p.revision {
             return Err("Vista previa obsoleta".into());
@@ -437,31 +664,53 @@ impl Installer for Rocknix {
             });
             return journal::recover(&d);
         }
-        let needed = pkg
-            .map_or(0, |p| {
-                p.components()
-                    .iter()
-                    .map(|(_, b)| b.len() as u64)
-                    .sum::<u64>()
-            })
-            .saturating_add(128 * 1024 * 1024);
-        d.check_space(needed)?;
-        let changes = if p.operation == Operation::Uninstall {
-            Part::ALL.into_iter().map(|part| (part, None)).collect()
+        let uninstall = matches!(
+            p.operation,
+            Operation::Uninstall | Operation::UninstallAllData
+        );
+        let cache = if p.operation == Operation::UninstallAllData {
+            cache_files(&d)?
+        } else {
+            Vec::new()
+        };
+        let cache_directory =
+            p.operation == Operation::UninstallAllData && d.cache_dir(false)?.is_some();
+        let expected_parts = cache_expected_parts(&cache, cache_directory);
+        if p.operation == Operation::UninstallAllData
+            && data_uninstall_revision(&base_revision, &expected_parts)? != p.revision
+        {
+            return Err("La caché cambió. Revise la vista previa".into());
+        }
+        let changes = if uninstall {
+            let mut changes: Vec<_> = Part::ALL.into_iter().map(|part| (part, None)).collect();
+            if p.operation == Operation::UninstallAllData {
+                changes.extend(
+                    cache
+                        .iter()
+                        .map(|(name, _)| (Part::AnalyzerCacheFile(name.clone()), None)),
+                );
+                if cache_directory {
+                    changes.push((Part::AnalyzerCacheDirectory, None));
+                }
+            }
+            changes
         } else {
             let pkg = pkg.ok_or("Falta paquete")?;
             let mut changes = Vec::new();
             let mut hashes = Vec::new();
             for part in &Part::ALL[..4] {
+                let component = part
+                    .component()
+                    .ok_or("Componente de instalación inválido")?;
                 let bytes = pkg
                     .components()
                     .iter()
-                    .find(|(c, _)| *c == part.component())
+                    .find(|(c, _)| *c == component)
                     .ok_or("Componente ausente")?
                     .1
                     .clone();
                 hashes.push(journal::digest(&bytes));
-                changes.push((*part, Some(bytes)));
+                changes.push((part.clone(), Some(bytes)));
             }
             let receipt = Receipt {
                 format: 1,
@@ -474,12 +723,33 @@ impl Installer for Rocknix {
             ));
             changes
         };
+        let needed = if uninstall {
+            changes
+                .iter()
+                .map(|(part, _)| {
+                    d.read(Slot::Part(part.clone()))
+                        .map(|data| data.map_or(0, |bytes| bytes.len() as u64))
+                })
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .sum::<u64>()
+                .saturating_add(1024 * 1024)
+        } else {
+            pkg.map_or(0, |p| {
+                p.components()
+                    .iter()
+                    .map(|(_, b)| b.len() as u64)
+                    .sum::<u64>()
+            })
+            .saturating_add(128 * 1024 * 1024);
+        };
+        d.check_space(needed)?;
         report(Progress {
             stage: Stage::Installing,
             bytes: 0,
             total: None,
         });
-        journal::execute(&d, &p.revision, &changes)
+        journal::execute_scoped(&d, &base_revision, &changes, &expected_parts)
     }
     fn recover(&self, _: &Report) -> Result<()> {
         let d = Disk::open()?;

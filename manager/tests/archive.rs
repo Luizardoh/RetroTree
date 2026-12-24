@@ -6,14 +6,17 @@ use std::{fs, io::Write, path::PathBuf};
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let p =
-            std::env::temp_dir().join(format!("retrotree-archive-test-{}-{n}", std::process::id()));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir()
+                .join(format!("retrotree-archive-test-{}-{n}", std::process::id()));
+            match fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("no se pudo crear fixture temporal: {e}"),
+            }
+        }
     }
 }
 impl Drop for Fixture {
