@@ -1,6 +1,7 @@
 //! ROCKNIX integration. Production writes use descriptor-relative Linux operations.
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(not(target_os = "linux"))]
 use crate::contracts::*;
 
 pub struct Rocknix;

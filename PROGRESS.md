@@ -268,3 +268,10 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Se sustituyó target/prepare-manager-commit.ps1 por un script con vista previa, selección explícita, comprobación del índice y confirmación individual. PROGRESS.md se incluye en el segundo commit.
 - La vista previa pasó en el repositorio de trabajo. Se verificó la creación de ambos commits en un repositorio temporal de prueba con la misma configuración core.autocrlf. El índice y el historial del repositorio de trabajo permanecieron intactos.
 - No se hizo push, se crearon etiquetas ni se publicaron releases. ARM64 queda para el workflow nativo de GitHub Actions.
+
+### 2026-12-23 — Corrección de Clippy en plataforma Linux
+
+- `manager/src/platform.rs` limita la importación de contratos a plataformas no Linux. En Linux, `platform::linux` mantiene sus propias importaciones, usadas por el adaptador basado en descriptores.
+- Se revisaron los imports y `cfg` de los módulos Linux del Manager. No se encontró otro import global de plataforma Linux sin uso en Windows.
+- Windows con `CARGO_HOME=.cargo-home`: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` y `cargo test --offline --locked --workspace` pasaron. Se ejecutaron 86 pruebas.
+- La compilación Clippy nativa ARM64 debe repetirse en el workflow Experimental ROCKNIX ARM64. No se ha iniciado fase 5.
