@@ -275,3 +275,11 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Se revisaron los imports y `cfg` de los módulos Linux del Manager. No se encontró otro import global de plataforma Linux sin uso en Windows.
 - Windows con `CARGO_HOME=.cargo-home`: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` y `cargo test --offline --locked --workspace` pasaron. Se ejecutaron 86 pruebas.
 - La compilación Clippy nativa ARM64 debe repetirse en el workflow Experimental ROCKNIX ARM64. No se ha iniciado fase 5.
+
+### Regresión de navegación y paquetes locales en XF40H — 2026-12-23
+
+- La primera prueba física del Manager confirmó el D-Pad y la detección del paquete Alpha, pero el stick izquierdo no generaba navegación. Se añadió entrada digital desde los ejes normalizados LeftX/LeftY de SDL GameController. Se aplican activación 16.000 y liberación 12.000, sin índices específicos del dispositivo ni acciones para stick derecho.
+- El estado combinado de D-Pad y stick evita repetir una dirección cuando ambas fuentes coinciden. Sin stick, las consolas siguen usando únicamente eventos de botones.
+- La opción de limpieza se denomina «Limpiar descargas incompletas». El inventario ya verifica cada paquete antes de habilitar su uso y muestra el resultado; la documentación ahora diferencia detección de validación completa.
+- La limpieza revisada opera solo sobre temporales de descarga con marcador propio válido y antigüedad mínima de 24 horas. No incluye paquetes completos ni archivos del analizador.
+- Windows, Cargo 1.97.1: Clippy offline/locked pasó con `-D warnings`; cargo test offline/locked pasó con 90 pruebas. `cargo fmt --all -- --check` detectó formato pendiente en cambios existentes de `manager/src/platform/firmware.rs` y `manager/src/platform/linux.rs`, además del archivo de entrada modificado. Se formateó únicamente `manager/src/main.rs` para preservar los cambios locales de plataforma.

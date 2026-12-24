@@ -7,7 +7,13 @@ use retrotree_manager::{
     providers::Demo,
     validation,
 };
-use sdl2::{controller::Button, event::Event, keyboard::Keycode, render::Canvas, video::Window};
+use sdl2::{
+    controller::{Axis, Button},
+    event::Event,
+    keyboard::Keycode,
+    render::Canvas,
+    video::Window,
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -596,6 +602,75 @@ enum Input {
     Accept,
     Back,
 }
+#[derive(Default)]
+struct NavigationEdges(std::collections::HashMap<u32, [u8; 4]>);
+impl NavigationEdges {
+    fn direction(&mut self, id: u32, direction: Input, source: u8, down: bool) -> Option<Input> {
+        let i = match direction {
+            Input::Up => 0,
+            Input::Down => 1,
+            Input::Left => 2,
+            Input::Right => 3,
+            _ => return None,
+        };
+        let state = &mut self.0.entry(id).or_default()[i];
+        let was_down = *state != 0;
+        if down {
+            *state |= source;
+        } else {
+            *state &= !source;
+        }
+        (!was_down && *state != 0).then_some(direction)
+    }
+    fn axis(&mut self, id: u32, axis: Axis, value: i16) -> Option<Input> {
+        let (negative, positive) = match axis {
+            Axis::LeftY => (Input::Up, Input::Down),
+            Axis::LeftX => (Input::Left, Input::Right),
+            _ => return None,
+        };
+        let (neg_down, pos_down) = match axis {
+            Axis::LeftY => (value <= -16_000, value >= 16_000),
+            Axis::LeftX => (value <= -16_000, value >= 16_000),
+            _ => unreachable!(),
+        };
+        let (neg_release, pos_release) = match axis {
+            Axis::LeftY | Axis::LeftX => (value > -12_000, value < 12_000),
+            _ => unreachable!(),
+        };
+        let state = &self.0.get(&id).copied().unwrap_or_default();
+        let n = state[match negative {
+            Input::Up => 0,
+            Input::Left => 2,
+            _ => unreachable!(),
+        }] & 2
+            != 0;
+        let p = state[match positive {
+            Input::Down => 1,
+            Input::Right => 3,
+            _ => unreachable!(),
+        }] & 2
+            != 0;
+        if neg_down {
+            if p {
+                self.direction(id, positive, 2, false);
+            }
+            self.direction(id, negative, 2, true)
+        } else if pos_down {
+            if n {
+                self.direction(id, negative, 2, false);
+            }
+            self.direction(id, positive, 2, true)
+        } else {
+            if n && neg_release {
+                self.direction(id, negative, 2, false);
+            }
+            if p && pos_release {
+                self.direction(id, positive, 2, false);
+            }
+            None
+        }
+    }
+}
 fn retention_label(policy: Retention) -> &'static str {
     match policy {
         Retention::All => "Todas",
@@ -814,7 +889,7 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                             )
                         })
                         .chain(std::iter::once(format!(
-                            "Limpiar temporales abandonados ({})",
+                            "Limpiar descargas incompletas ({})",
                             inv.abandoned
                         )))
                         .collect(),
@@ -971,6 +1046,7 @@ fn run() -> Result<()> {
     let mut text = Text::new(&creator)?;
     let mut events = sdl.event_pump()?;
     let mut app = App::new(demo);
+    let mut navigation = NavigationEdges::default();
     loop {
         app.poll();
         for event in events.poll_iter() {
@@ -986,7 +1062,27 @@ fn run() -> Result<()> {
                     repeat: false,
                     ..
                 } => key(k),
-                Event::ControllerButtonDown { button: b, .. } => button(b),
+                Event::ControllerButtonDown {
+                    which, button: b, ..
+                } => match b {
+                    Button::DPadUp => navigation.direction(which, Input::Up, 1, true),
+                    Button::DPadDown => navigation.direction(which, Input::Down, 1, true),
+                    Button::DPadLeft => navigation.direction(which, Input::Left, 1, true),
+                    Button::DPadRight => navigation.direction(which, Input::Right, 1, true),
+                    _ => button(b),
+                },
+                Event::ControllerButtonUp {
+                    which, button: b, ..
+                } => match b {
+                    Button::DPadUp => navigation.direction(which, Input::Up, 1, false),
+                    Button::DPadDown => navigation.direction(which, Input::Down, 1, false),
+                    Button::DPadLeft => navigation.direction(which, Input::Left, 1, false),
+                    Button::DPadRight => navigation.direction(which, Input::Right, 1, false),
+                    _ => None,
+                },
+                Event::ControllerAxisMotion {
+                    which, axis, value, ..
+                } => navigation.axis(which, axis, value),
                 Event::ControllerDeviceAdded { which, .. } => {
                     if let Ok(c) = controllers.open(which) {
                         opened.push(c);
@@ -995,6 +1091,7 @@ fn run() -> Result<()> {
                 }
                 Event::ControllerDeviceRemoved { which, .. } => {
                     opened.retain(|c| c.instance_id() != which);
+                    navigation.0.remove(&which);
                     None
                 }
                 _ => None,
@@ -1029,6 +1126,19 @@ mod tests {
         assert_eq!(button(Button::A), Some(Input::Accept));
         assert_eq!(button(Button::B), Some(Input::Back));
         assert_eq!(key(Keycode::Escape), Some(Input::Back));
+    }
+    #[test]
+    fn left_stick_uses_hysteresis_and_deduplicates_dpad() {
+        let mut edges = NavigationEdges::default();
+        assert_eq!(edges.axis(7, Axis::LeftX, 15_999), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 16_000), Some(Input::Right));
+        assert_eq!(edges.direction(7, Input::Right, 1, true), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 15_000), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 11_999), None);
+        assert_eq!(edges.direction(7, Input::Right, 1, false), None);
+        assert_eq!(edges.axis(7, Axis::LeftX, 16_000), Some(Input::Right));
+        assert_eq!(edges.axis(7, Axis::LeftY, -16_000), Some(Input::Up));
+        assert_eq!(edges.axis(7, Axis::RightX, 32_767), None);
     }
     #[test]
     fn local_version_actions_distinguish_downgrade() {
