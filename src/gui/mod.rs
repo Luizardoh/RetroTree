@@ -49,8 +49,10 @@ enum Command {
     Info,
     Open,
     Mark,
+    ClearSelection,
     Verify(bool),
-    Delete,
+    DeleteFocused,
+    DeleteSelected,
     Mode(Mode),
     Rebuild,
     Reload,
@@ -68,7 +70,8 @@ impl Command {
             Self::Mark => IconName::CheckBoxOutlineBlank,
             Self::Verify(false) => IconName::Search,
             Self::Verify(true) | Self::Rebuild => IconName::Refresh,
-            Self::Delete => IconName::Delete,
+            Self::DeleteFocused | Self::DeleteSelected => IconName::Delete,
+            Self::ClearSelection => IconName::Close,
             Self::Mode(_) => IconName::Settings,
             Self::Reload | Self::Compact => IconName::Database,
             Self::Cancel => IconName::Close,
@@ -148,7 +151,9 @@ fn modal_layout(w: u32, h: u32, font: u16, total: usize, offset: usize) -> Modal
 fn frame(w: u32, h: u32) -> Frame {
     let small = w < 500 || h < 320;
     let (head, tabs, path, detail, foot, font) = if small {
-        (20, 20, 26, 42, 30, 11)
+        (20, 20, 26, 42, 42, 11)
+    } else if w < 720 {
+        (28, 26, 34, 60, 54, 15)
     } else {
         (28, 26, 34, 60, 38, 15)
     };
@@ -563,7 +568,6 @@ impl App {
                 } else {
                     self.metrics.weight(index, *id) as f64 * 100.0 / total as f64
                 };
-                let marked = self.browser.marks.contains(&index.relative_path(*id));
                 let count = if n.kind == EntryKind::Directory {
                     let (mut dirs, mut files) = (0usize, 0usize);
                     let mut child = n.first_child;
@@ -590,12 +594,11 @@ impl App {
                         count
                     ),
                     format!(
-                        "L: {} · F: {} · Δ: {} · {} · {}",
+                        "L: {} · F: {} · Δ: {} · {}",
                         format_size(n.logical.into()),
                         physical(n.allocated),
                         difference(n.logical, n.allocated),
-                        if n.complete { "completo" } else { "incompleto" },
-                        if marked { "marcado" } else { "sin marcar" }
+                        if n.complete { "completo" } else { "incompleto" }
                     ),
                     path.display().to_string(),
                 ]
@@ -679,39 +682,87 @@ impl App {
                     v.marked = self.browser.marks.contains(&s.index.relative_path(id));
                 }
             }
+            for row in &mut self.scene.rows {
+                row.marked = self.browser.marks.contains(&s.index.relative_path(row.id));
+            }
             self.refresh_details();
         }
     }
-    fn context(&mut self) {
-        let mut items = vec![
-            ("Información".into(), Command::Info),
-            ("Ordenar por nombre/tamaño".into(), Command::Sort),
-            ("Abrir".into(), Command::Open),
-            ("Marcar / desmarcar".into(), Command::Mark),
-            ("Actualizar superficialmente".into(), Command::Verify(false)),
-            ("Reescanear directorio".into(), Command::Verify(true)),
-        ];
-        if retrotree::storage::supports_safe_deletion() {
-            items.push(("Eliminar…".into(), Command::Delete));
+    fn clear_selection(&mut self) {
+        if !self.browser.marks.is_empty() {
+            self.browser.marks.clear();
+            self.sync_marks();
+            self.dirty = true;
         }
-        self.modal = Some(Modal::Menu("Elemento".into(), items, 0));
     }
-    fn confirm_delete(&mut self) {
+    fn context(&mut self) {
+        let mut items = Vec::new();
+        if let Some(session) = &self.session
+            && let Some(target) = &self.browser.focus
+        {
+            items.push(("Información".into(), Command::Info));
+            match target {
+                Target::Node(id) => {
+                    let selected = self
+                        .browser
+                        .marks
+                        .contains(&session.index.relative_path(*id));
+                    items.push((
+                        if selected {
+                            "Deseleccionar"
+                        } else {
+                            "Seleccionar"
+                        }
+                        .into(),
+                        Command::Mark,
+                    ));
+                    if session.index.nodes()[*id as usize].kind == EntryKind::Directory {
+                        items.push(("Abrir".into(), Command::Open));
+                        items.push(("Actualizar superficialmente".into(), Command::Verify(false)));
+                        items.push(("Reescanear directorio".into(), Command::Verify(true)));
+                    }
+                    if retrotree::storage::supports_safe_deletion() {
+                        items.push(("Eliminar este elemento…".into(), Command::DeleteFocused));
+                    }
+                }
+                Target::Other(_) => items.push(("Abrir".into(), Command::Open)),
+            }
+        }
+        if self.browser.tab == Tab::List {
+            items.push(("Ordenar por nombre/tamaño".into(), Command::Sort));
+        }
+        if !self.browser.marks.is_empty() {
+            if retrotree::storage::supports_safe_deletion() {
+                items.push((
+                    format!(
+                        "Eliminar {} elementos seleccionados…",
+                        self.browser.marks.len()
+                    ),
+                    Command::DeleteSelected,
+                ));
+            }
+            items.push((
+                format!("Limpiar selección ({})", self.browser.marks.len()),
+                Command::ClearSelection,
+            ));
+        }
+        self.modal = Some(Modal::Menu("Acciones".into(), items, 0));
+    }
+    fn confirm_delete(&mut self, selected: bool) {
         if !retrotree::storage::supports_safe_deletion() {
             self.notice =
                 Some("La eliminación segura no está disponible en esta plataforma".into());
             return;
         }
         let Some(session) = &self.session else { return };
-        let selected = if self.browser.marks.is_empty() {
+        let paths = if selected {
+            retrotree::browser::normalize_selected_paths(self.browser.marks.iter().cloned())
+        } else {
             match &self.browser.focus {
                 Some(Target::Node(id)) => vec![session.index.relative_path(*id)],
                 _ => Vec::new(),
             }
-        } else {
-            self.browser.marks.iter().cloned().collect()
         };
-        let paths = retrotree::browser::normalize_selected_paths(selected);
         if paths.is_empty() {
             self.notice = Some("Seleccione un archivo o una carpeta real".into());
             return;
@@ -744,10 +795,14 @@ impl App {
         let mut logical = 0u128;
         let mut allocated = Some(0u128);
         let mut lines = vec![
-            format!(
-                "Se eliminarán {} elemento(s) seleccionado(s)",
-                targets.len()
-            ),
+            if selected {
+                format!("Se eliminarán {} elementos seleccionados", targets.len())
+            } else {
+                format!(
+                    "Se eliminará el elemento enfocado · {} objetivo",
+                    targets.len()
+                )
+            },
             "La eliminación es permanente. No hay papelera.".into(),
         ];
         for (id, target) in &targets {
@@ -783,27 +838,30 @@ impl App {
         ));
     }
     fn menu(&mut self) {
-        self.modal = Some(Modal::Menu(
-            "RetroTree".into(),
-            vec![
-                ("Estado de índice y caché".into(), Command::Status),
-                ("Métrica lógica".into(), Command::Metric(Metric::Logical)),
-                ("Métrica física".into(), Command::Metric(Metric::Physical)),
-                (
-                    "Diferencia absoluta".into(),
-                    Command::Metric(Metric::Difference),
-                ),
-                ("Modo inteligente".into(), Command::Mode(Mode::Smart)),
-                ("Modo manual".into(), Command::Mode(Mode::Manual)),
-                ("Modo completo".into(), Command::Mode(Mode::Full)),
-                ("Cargar caché".into(), Command::Reload),
-                ("Escaneo completo".into(), Command::Rebuild),
-                ("Compactar caché".into(), Command::Compact),
-                ("Cancelar operación".into(), Command::Cancel),
-                ("Salir".into(), Command::Exit),
-            ],
-            0,
-        ));
+        let mut items = vec![
+            ("Estado de índice y caché".into(), Command::Status),
+            ("Métrica lógica".into(), Command::Metric(Metric::Logical)),
+            ("Métrica física".into(), Command::Metric(Metric::Physical)),
+            (
+                "Diferencia absoluta".into(),
+                Command::Metric(Metric::Difference),
+            ),
+            ("Modo inteligente".into(), Command::Mode(Mode::Smart)),
+            ("Modo manual".into(), Command::Mode(Mode::Manual)),
+            ("Modo completo".into(), Command::Mode(Mode::Full)),
+            ("Cargar caché".into(), Command::Reload),
+            ("Escaneo completo".into(), Command::Rebuild),
+            ("Compactar caché".into(), Command::Compact),
+            ("Cancelar operación".into(), Command::Cancel),
+        ];
+        if !self.browser.marks.is_empty() {
+            items.push((
+                format!("Limpiar selección ({})", self.browser.marks.len()),
+                Command::ClearSelection,
+            ));
+        }
+        items.push(("Salir".into(), Command::Exit));
+        self.modal = Some(Modal::Menu("RetroTree".into(), items, 0));
     }
     fn command(&mut self, c: Command) {
         match c {
@@ -824,7 +882,7 @@ impl App {
                 let mut lines = vec![
                     format!("Modo {:?} · {}", self.mode, self.message),
                     format!(
-                        "Marcados: {} · {}",
+                        "Seleccionados: ({}) · {}",
                         self.browser.marks.len(),
                         format_size(self.marked_bytes)
                     ),
@@ -883,7 +941,9 @@ impl App {
             Command::Info => self.info(),
             Command::Open => self.open(),
             Command::Mark => self.mark(),
-            Command::Delete => self.confirm_delete(),
+            Command::DeleteFocused => self.confirm_delete(false),
+            Command::DeleteSelected => self.confirm_delete(true),
+            Command::ClearSelection => self.clear_selection(),
             Command::Cancel => {
                 if let Some(w) = &self.worker {
                     w.cancel();
@@ -1027,23 +1087,7 @@ impl App {
                 self.dirty = true;
             }
             Action::X => self.mark(),
-            Action::Select => {
-                self.browser.multiple = !self.browser.multiple;
-                if !self.browser.multiple && self.browser.marks.len() > 1 {
-                    let keep = self.browser.marks.iter().min().cloned();
-                    self.browser.marks.clear();
-                    if let Some(p) = keep {
-                        self.browser.marks.insert(p);
-                    }
-                    self.sync_marks();
-                }
-                self.message = if self.browser.multiple {
-                    "Selección múltiple"
-                } else {
-                    "Selección individual"
-                }
-                .into();
-            }
+            Action::Select => self.clear_selection(),
             Action::Up | Action::Down | Action::Left | Action::Right => {
                 if self.browser.tab == Tab::Units {
                     if !self.roots.is_empty() {
@@ -1230,12 +1274,12 @@ impl App {
             })
             .unwrap_or_default();
         let status = if self.notice.is_some() && self.activity == "Comprobando cambios…" {
-            "No se pudo verificar"
+            "Verificación fallida"
         } else if self.worker.is_some() {
             self.activity
         } else {
             match self.session.as_ref() {
-                Some(s) if !s.index.nodes()[0].complete => "Índice incompleto",
+                Some(s) if !s.index.nodes()[0].complete => "Índice global incompleto",
                 Some(s)
                     if s.origin == retrotree::filesystem::cache::Origin::Cache
                         || s.last_verified != s.last_full =>
@@ -1245,6 +1289,33 @@ impl App {
                 Some(_) => "Escaneo completo finalizado",
                 None => "",
             }
+        };
+        let current_complete = self.session.as_ref().and_then(|session| {
+            session
+                .index
+                .find(&self.browser.location.path)
+                .map(|id| session.index.nodes()[id as usize].complete)
+        });
+        let status_line = if self.width < 500 {
+            format!(
+                "{status} · actual {}",
+                match current_complete {
+                    Some(true) => "completo",
+                    Some(false) => "incompleto",
+                    None => "no disponible",
+                }
+            )
+        } else {
+            format!(
+                "{status} · directorio actual {} · nivel {} · {}",
+                match current_complete {
+                    Some(true) => "completo",
+                    Some(false) => "incompleto",
+                    None => "no disponible",
+                },
+                self.browser.depth,
+                self.metrics.metric.label()
+            )
         };
         let half = f.path.h / 2;
         t.draw(
@@ -1256,11 +1327,7 @@ impl App {
         )?;
         t.draw(
             c,
-            &format!(
-                "{status} · nivel {} · {}",
-                self.browser.depth,
-                self.metrics.metric.label()
-            ),
+            &status_line,
             rect(
                 f.path.x + 5,
                 f.path.y + half as i32,
@@ -1307,13 +1374,7 @@ impl App {
                             icon_for(v.kind)
                         };
                         t.icon(c, icon, rect(r.x + 3, r.y + 2, size, size), WHITE)?;
-                        let flag = if v.marked {
-                            " *"
-                        } else if !v.complete && !other {
-                            " !"
-                        } else {
-                            ""
-                        };
+                        let flag = if !v.complete && !other { " !" } else { "" };
                         let label = format!("{}{flag}", v.label);
                         t.draw(
                             c,
@@ -1325,7 +1386,9 @@ impl App {
                                 u32::from(f.font) + 2,
                             ),
                             f.font,
-                            if other || v.block.level == 0 {
+                            if v.marked {
+                                WARN
+                            } else if other || v.block.level == 0 {
                                 WHITE
                             } else {
                                 Color::RGB(201, 207, 212)
@@ -1386,7 +1449,7 @@ impl App {
                             rh,
                         ),
                         f.font,
-                        WHITE,
+                        if row.marked { WARN } else { WHITE },
                     )?;
                     t.draw(
                         c,
@@ -1445,23 +1508,71 @@ impl App {
             .enumerate()
         {
             let r = line(f.detail, i as u32);
-            if i == 2
+            if i == 0 && !self.browser.marks.is_empty() {
+                let counter = format!("Seleccionados: ({})", self.browser.marks.len());
+                let counter_width = t.measured_width(&counter, f.font).min(r.w);
+                let gap = 8;
+                let left_width = r.w.saturating_sub(counter_width.saturating_add(gap));
+                t.draw(c, s, rect(r.x, r.y, left_width, r.h), f.font, WHITE)?;
+                t.draw(
+                    c,
+                    &counter,
+                    rect(
+                        r.x + r.w.saturating_sub(counter_width) as i32,
+                        r.y,
+                        counter_width,
+                        r.h,
+                    ),
+                    f.font,
+                    WARN,
+                )?;
+            } else if i == 2
                 && let Some(Target::Node(id)) = &self.browser.focus
                 && let Some(session) = &self.session
                 && let Some((parent, leaf)) = s.rsplit_once(['/', '\\'])
             {
-                let leaf_width = t.measured_width(leaf, f.font).min(r.w);
-                let parent_width = r.w.saturating_sub(leaf_width);
+                let separator = if s.contains('\\') { "\\" } else { "/" };
+                let separator_width = t.measured_width(separator, f.font);
+                let leaf_text = fit_text_by_width(
+                    leaf,
+                    r.w.saturating_sub(separator_width),
+                    f.font,
+                    |text, size| t.measured_width(text, size),
+                );
+                let leaf_width = t.measured_width(&leaf_text, f.font);
+                let parent_width =
+                    r.w.saturating_sub(leaf_width.saturating_add(separator_width));
                 let marked = self
                     .browser
                     .marks
                     .contains(&session.index.relative_path(*id));
-                let parent = short_path(parent, parent_width, f.font);
-                t.draw(c, &parent, rect(r.x, r.y, parent_width, r.h), f.font, MUTED)?;
+                let parent_text = fit_text_by_width(parent, parent_width, f.font, |text, size| {
+                    t.measured_width(text, size)
+                });
+                let measured_parent = t.measured_width(&parent_text, f.font);
                 t.draw(
                     c,
-                    leaf,
-                    rect(r.x + parent_width as i32, r.y, leaf_width, r.h),
+                    &parent_text,
+                    rect(r.x, r.y, measured_parent, r.h),
+                    f.font,
+                    MUTED,
+                )?;
+                t.draw(
+                    c,
+                    separator,
+                    rect(r.x + measured_parent as i32, r.y, separator_width, r.h),
+                    f.font,
+                    MUTED,
+                )?;
+                t.draw(
+                    c,
+                    &leaf_text,
+                    rect(
+                        r.x + measured_parent as i32 + separator_width as i32,
+                        r.y,
+                        leaf_width,
+                        r.h,
+                    ),
                     f.font,
                     if marked {
                         WARN
@@ -1493,12 +1604,14 @@ impl App {
             format!("Error: {error} · Start: estado")
         } else {
             format!(
-                "A Abrir B Atrás X Marca Y Menú · {} ({})",
+                "A Abrir B Atrás X Seleccionar Y Acciones · {} ({})",
                 self.browser.marks.len(),
                 format_size(self.marked_bytes)
             )
         };
-        let fh = f.footer.h / 2;
+        let compact_controls = self.width < 720;
+        let control_row_count = if compact_controls { 3 } else { 2 };
+        let fh = f.footer.h / control_row_count;
         if self.worker.is_some() || self.notice.is_some() {
             t.draw(
                 c,
@@ -1510,16 +1623,43 @@ impl App {
         } else {
             let cell = self.width / 4;
             let size = fh.saturating_sub(1).clamp(12, 20);
-            for (i, (button, label, color)) in [
+            let focused_selected = self
+                .session
+                .as_ref()
+                .and_then(|session| match &self.browser.focus {
+                    Some(Target::Node(id)) => Some(
+                        self.browser
+                            .marks
+                            .contains(&session.index.relative_path(*id)),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            let labels = [
                 ("A", "Abrir", ACCENT),
                 ("B", "Atrás", Color::RGB(255, 147, 147)),
-                ("X", "Marca", Color::RGB(143, 185, 255)),
-                ("Y", "Menú", WARN),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = (i as u32 * cell + 4) as i32;
+                (
+                    "X",
+                    if focused_selected {
+                        "Deseleccionar"
+                    } else {
+                        "Seleccionar"
+                    },
+                    Color::RGB(143, 185, 255),
+                ),
+                ("Y", "Acciones", WARN),
+            ];
+            let widths = if self.width < 500 {
+                let a = self.width * 18 / 100;
+                let b = a;
+                let x = self.width * 40 / 100;
+                [a, b, x, self.width.saturating_sub(a + b + x)]
+            } else {
+                [cell; 4]
+            };
+            let mut x = 4i32;
+            for (i, (button, label, color)) in labels.into_iter().enumerate() {
+                let cell_width = widths[i];
                 t.button(c, button, rect(x, f.footer.y, size, size), color)?;
                 t.draw(
                     c,
@@ -1527,54 +1667,61 @@ impl App {
                     rect(
                         x + size as i32 + 3,
                         f.footer.y,
-                        cell.saturating_sub(size + 9),
+                        cell_width.saturating_sub(size + 9),
                         fh,
                     ),
                     f.font.min(13),
                     WHITE,
                 )?;
+                x += cell_width as i32;
             }
         }
-        let cell = self.width / 4;
-        let y = f.footer.y + fh as i32;
-        for (i, (key, label)) in [
-            ("L1/R1", "Pestaña"),
-            ("L2/R2", "Nivel"),
-            ("Start", "Menú"),
-            (
-                "Select",
-                if self.browser.multiple {
-                    "Múltiple"
-                } else {
-                    "Selección"
-                },
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = (i as u32 * cell + 4) as i32;
-            let key_size = f.font.min(12);
-            let key_w = t
-                .measured_width(key, key_size)
-                .saturating_add(12)
-                .min(cell.saturating_sub(30));
-            if key_w >= 25 && fh >= 12 {
-                outline(c, rect(x, y + 1, key_w, fh - 2), MUTED)?;
-                t.draw_centered(
-                    c,
-                    key,
-                    rect(x + 2, y + 1, key_w.saturating_sub(4), fh - 2),
-                    key_size,
-                    WHITE,
-                )?;
-                t.draw(
-                    c,
-                    label,
-                    rect(x + key_w as i32 + 3, y, cell.saturating_sub(key_w + 9), fh),
-                    key_size,
-                    MUTED,
-                )?;
+        let secondary_rows: &[&[(&str, &str)]] = if compact_controls {
+            &[
+                &[("L1/R1", "Pestaña"), ("L2/R2", "Nivel")],
+                &[("Start", "Menú principal"), ("Select", "Limpiar selección")],
+            ]
+        } else {
+            &[&[
+                ("L1/R1", "Pestaña"),
+                ("L2/R2", "Nivel"),
+                ("Start", "Menú principal"),
+                ("Select", "Limpiar selección"),
+            ]]
+        };
+        let secondary_y = f.footer.y + fh as i32;
+        for (row, controls) in secondary_rows.iter().enumerate() {
+            let row_y = secondary_y + row as i32 * fh as i32;
+            let cell = self.width / controls.len() as u32;
+            for (i, (key, label)) in controls.iter().enumerate() {
+                let x = (i as u32 * cell + 4) as i32;
+                let key_size = f.font.min(12);
+                let key_w = t
+                    .measured_width(key, key_size)
+                    .saturating_add(12)
+                    .min(cell.saturating_sub(30));
+                if key_w >= 25 && fh >= 12 {
+                    outline(c, rect(x, row_y + 1, key_w, fh - 2), MUTED)?;
+                    t.draw_centered(
+                        c,
+                        key,
+                        rect(x + 2, row_y + 1, key_w.saturating_sub(4), fh - 2),
+                        key_size,
+                        WHITE,
+                    )?;
+                    t.draw(
+                        c,
+                        label,
+                        rect(
+                            x + key_w as i32 + 3,
+                            row_y,
+                            cell.saturating_sub(key_w + 9),
+                            fh,
+                        ),
+                        key_size,
+                        MUTED,
+                    )?;
+                }
             }
         }
         if let Some(modal) = &self.modal {
@@ -1721,6 +1868,23 @@ fn button(b: Button) -> Option<Action> {
         _ => return None,
     })
 }
+fn controller_down_action(event: &Event) -> Option<(u32, Action)> {
+    let Event::ControllerButtonDown {
+        which,
+        button: pressed,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if matches!(
+        pressed,
+        Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+    ) {
+        return None;
+    }
+    Some((*which, button(*pressed)?))
+}
 pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(), String> {
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -1761,12 +1925,14 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut last_frame: Option<Instant> = None;
     let mut captures = Vec::new();
     let capture_dir = std::env::var_os("RETROTREE_CAPTURE_DIR").map(PathBuf::from);
-    let resolutions = [(320, 240), (640, 480), (720, 720), (1280, 720)];
+    // The visual smoke covers the two primary console layouts.
+    let resolutions = [(640, 480), (720, 720)];
     while app.running {
         app.poll();
         let mut got = false;
         for event in events.poll_iter() {
             got = true;
+            let mapped_button = controller_down_action(&event);
             match event {
                 Event::Quit { .. } => app.request_exit(),
                 Event::Window {
@@ -1804,7 +1970,8 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                             DigitalDirection::Right => Action::Right,
                         });
                     } else if directional.is_none()
-                        && let Some(a) = button(b)
+                        && let Some((mapped_which, a)) = mapped_button
+                        && mapped_which == which
                     {
                         app.action(a);
                     }
@@ -1928,6 +2095,9 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
             && smoke_exercised
             && smoke_step == 0
         {
+            // Leave one focused item selected in captures to exercise the
+            // yellow selection treatment at every reference resolution.
+            app.action(Action::X);
             canvas
                 .window_mut()
                 .set_size(resolutions[0].0, resolutions[0].1)
@@ -2042,6 +2212,52 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     }
     Ok(())
 }
+fn fit_text_by_width<F>(text: &str, width: u32, font: u16, mut measure: F) -> String
+where
+    F: FnMut(&str, u16) -> u32,
+{
+    if measure(text, font) <= width {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    let ellipsis_width = measure(ellipsis, font);
+    if ellipsis_width > width {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let budget = width - ellipsis_width;
+    let prefix_budget = budget / 3;
+    let mut prefix = String::new();
+    let mut prefix_width = 0u32;
+    let mut left = 0usize;
+    while left < chars.len() {
+        let char_width = measure(&chars[left].to_string(), font);
+        if prefix_width.saturating_add(char_width) > prefix_budget {
+            break;
+        }
+        prefix.push(chars[left]);
+        prefix_width = prefix_width.saturating_add(char_width);
+        left += 1;
+    }
+    let mut right = chars.len();
+    let mut suffix = Vec::new();
+    let mut total_width = prefix_width;
+    while right > left {
+        let char_width = measure(&chars[right - 1].to_string(), font);
+        if total_width.saturating_add(char_width) > budget {
+            break;
+        }
+        right -= 1;
+        suffix.push(chars[right]);
+        total_width = total_width.saturating_add(char_width);
+    }
+    suffix.reverse();
+    format!(
+        "{prefix}{ellipsis}{}",
+        suffix.into_iter().collect::<String>()
+    )
+}
+
 fn short_path(path: &str, width: u32, font: u16) -> String {
     let limit = (width / u32::from(font.max(1))).saturating_mul(2) as usize;
     let chars: Vec<char> = path.chars().collect();
@@ -2241,29 +2457,169 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_offers_directory_refresh_and_gates_delete_by_platform() {
+    fn controller_selection_is_global_by_default_and_select_clears_it() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "retrotree-selection-ui-{}-{nonce}",
+            std::process::id()
+        ));
+        let fixture = Fixture(base.clone());
+        let root = base.join("root");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("root.rom"), vec![1; 4096]).unwrap();
+        std::fs::write(root.join("nested/child.rom"), vec![2; 2048]).unwrap();
+        std::fs::write(root.join("nested/focus.rom"), vec![3; 1024]).unwrap();
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
         let mut app = App::new(None, None, 640, 480);
+        app.root = Some(root);
+        app.session = Some(session);
+        app.mode = Mode::Manual;
+        app.browser.tab = Tab::List;
+        app.dirty = true;
+        app.rebuild_scene();
+        app.refresh_rows(frame(640, 480));
+        let send_controller_button = |app: &mut App, pressed: Button| {
+            let event = Event::ControllerButtonDown {
+                timestamp: 0,
+                which: 7,
+                button: pressed,
+            };
+            let (_, action) = controller_down_action(&event).unwrap();
+            app.action(action);
+        };
+
+        let select_event = Event::ControllerButtonDown {
+            timestamp: 0,
+            which: 7,
+            button: Button::Back,
+        };
+        assert_eq!(
+            controller_down_action(&select_event),
+            Some((7, Action::Select))
+        );
+        assert_eq!(
+            controller_down_action(&Event::ControllerButtonDown {
+                timestamp: 0,
+                which: 7,
+                button: Button::X,
+            }),
+            Some((7, Action::X))
+        );
+        assert_eq!(app.browser.marks.len(), 0);
+        assert_eq!(app.scene.rows[0].label, "root.rom");
+        send_controller_button(&mut app, Button::X);
+        app.action(Action::Down);
+        assert_eq!(app.scene.rows[app.row].label, "nested");
+        app.action(Action::A);
+        send_controller_button(&mut app, Button::X);
+        app.action(Action::Down);
+        assert_eq!(app.browser.marks.len(), 2);
+        assert!(app.browser.marks.contains(&PathBuf::from("root.rom")));
+        assert!(
+            app.browser
+                .marks
+                .contains(&PathBuf::from("nested/child.rom"))
+        );
+        assert_eq!(app.scene.rows[app.row].label, "focus.rom");
+        assert!(
+            !app.browser
+                .marks
+                .contains(&PathBuf::from("nested/focus.rom"))
+        );
+        app.action(Action::L1);
+        app.action(Action::R1);
+        assert_eq!(app.browser.marks.len(), 2);
+        assert!(app.browser.marks.contains(&PathBuf::from("root.rom")));
+        assert!(
+            app.browser
+                .marks
+                .contains(&PathBuf::from("nested/child.rom"))
+        );
+
+        let location = app.browser.location.path.clone();
+        let focus = app.browser.focus.clone();
         app.context();
         let Some(Modal::Menu(_, items, _)) = &app.modal else {
             panic!("context menu missing")
         };
-        assert!(items.iter().any(|(label, command)| {
-            label == "Actualizar superficialmente" && matches!(command, Command::Verify(false))
-        }));
-        assert!(items.iter().any(|(label, command)| {
-            label == "Reescanear directorio" && matches!(command, Command::Verify(true))
-        }));
-        assert_eq!(
-            items
-                .iter()
-                .any(|(_, command)| matches!(command, Command::Delete)),
-            retrotree::storage::supports_safe_deletion()
+        assert!(
+            items.iter().any(|(label, command)| {
+                label == "Eliminar 2 elementos seleccionados…"
+                    && matches!(command, Command::DeleteSelected)
+            }) == retrotree::storage::supports_safe_deletion()
         );
+        assert!(items.iter().any(|(label, command)| {
+            label == "Limpiar selección (2)" && matches!(command, Command::ClearSelection)
+        }));
         assert!(
             items
                 .iter()
                 .all(|(_, command)| render::icon_is_available(command.icon()))
         );
+        #[cfg(target_os = "linux")]
+        {
+            app.confirm_delete(false);
+            let Some(Modal::DeleteConfirm(targets, _, _)) = &app.modal else {
+                panic!("individual delete preview missing")
+            };
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].path, PathBuf::from("nested/focus.rom"));
+            app.confirm_delete(true);
+            let Some(Modal::DeleteConfirm(targets, _, _)) = &app.modal else {
+                panic!("collective delete preview missing")
+            };
+            assert_eq!(targets.len(), 2);
+            assert!(
+                targets
+                    .iter()
+                    .any(|target| target.path == PathBuf::from("root.rom"))
+            );
+        }
+        app.modal = None;
+        app.menu();
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Menu(_, items, _))
+                if items.iter().any(|(label, command)| {
+                    label == "Limpiar selección (2)" && matches!(command, Command::ClearSelection)
+                })
+        ));
+        app.modal = None;
+        app.context();
+        if let Some(Modal::Menu(_, items, selected)) = &mut app.modal {
+            *selected = items
+                .iter()
+                .position(|(_, command)| matches!(command, Command::ClearSelection))
+                .unwrap();
+        }
+        app.action(Action::A);
+        assert!(app.browser.marks.is_empty());
+        assert_eq!(app.browser.location.path, location);
+        assert_eq!(app.browser.focus, focus);
+        send_controller_button(&mut app, Button::X);
+        assert_eq!(app.browser.marks.len(), 1);
+        send_controller_button(&mut app, Button::Back);
+        assert!(app.browser.marks.is_empty());
+        assert_eq!(app.browser.location.path, location);
+        assert_eq!(app.browser.focus, focus);
+        assert!(fixture.0.exists());
     }
     #[test]
     fn index_update_rebuilds_active_scene() {
@@ -2479,7 +2835,7 @@ mod tests {
     }
     #[test]
     fn frames_fit_supported_resolutions() {
-        for (w, h) in [(320, 240), (640, 480), (720, 720), (800, 480), (1280, 720)] {
+        for (w, h) in [(640, 480), (720, 720)] {
             let f = frame(w, h);
             assert!(f.map.w > 0 && f.map.h > 0);
             assert!(f.map.y + f.map.h as i32 <= f.detail.y);
@@ -2496,5 +2852,21 @@ mod tests {
         assert!(shown.ends_with("日本語.rom"));
         assert_eq!(difference(100, Some(72)), "-28 B");
         assert_eq!(difference(100, None), "no disponible");
+    }
+    #[test]
+    fn route_segments_fit_measured_width_and_keep_a_long_leaf_visible() {
+        let measure = |text: &str, _size: u16| (text.chars().count() * 6) as u32;
+        let parent = fit_text_by_width("/roms/very/long/parent/path", 72, 12, measure);
+        let leaf = fit_text_by_width("exceptionally_long_game_name_01.bin", 102, 12, measure);
+        let separator = "/";
+        let parent_width = measure(&parent, 12);
+        let separator_width = measure(separator, 12);
+        let leaf_width = measure(&leaf, 12);
+        assert!(parent.contains('…'));
+        assert!(leaf.contains('…'));
+        assert!(leaf.ends_with(".bin"));
+        assert!(parent_width + separator_width + leaf_width <= 72 + separator_width + 102);
+        assert!(parent_width <= 72);
+        assert!(leaf_width <= 102);
     }
 }

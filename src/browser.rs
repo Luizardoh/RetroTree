@@ -55,7 +55,6 @@ pub struct Browser {
     pub tab: Tab,
     pub depth: u8,
     pub focus: Option<Target>,
-    pub multiple: bool,
     pub marks: HashSet<PathBuf>,
     history: Vec<(Location, Option<Target>)>,
 }
@@ -77,7 +76,6 @@ impl Default for Browser {
             tab: Tab::Map,
             depth: 2,
             focus: None,
-            multiple: false,
             marks: HashSet::new(),
             history: Vec::new(),
         }
@@ -127,9 +125,6 @@ impl Browser {
         let path = index.relative_path(*id);
         if self.marks.remove(&path) {
             return;
-        }
-        if !self.multiple {
-            self.marks.clear();
         }
         self.marks.insert(path);
     }
@@ -326,10 +321,7 @@ mod update_tests {
     #[test]
     fn marks_deduplicate_and_update_restores_native_paths() {
         let index = crate::test_support::sample();
-        let mut b = Browser {
-            multiple: true,
-            ..Browser::default()
-        };
+        let mut b = Browser::default();
         b.mark(&index, &Target::Node(1));
         b.mark(&index, &Target::Node(2));
         assert_eq!(b.marked_total(&index), 60);
