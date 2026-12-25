@@ -115,7 +115,7 @@ El modo predeterminado será Inteligente cuando no exista una preferencia guarda
 - **Prioridad** Baja
 - **Estado** Regresión corregida en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.3
-- **Versión de resolución** 0.1.0-alpha.4
+- **Versión de resolución** 0.1.0-alpha.5
 
 #### Comportamiento observado
 
@@ -152,7 +152,7 @@ Agrupar solo hijos directos del mismo directorio. Dentro del grupo, mostrar bloq
 - **Prioridad** Alta
 - **Estado** Corregido en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.4
-- **Versión de resolución** Pendiente de próximo incremento
+- **Versión de resolución** 0.1.0-alpha.5
 
 #### Comportamiento observado
 

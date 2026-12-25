@@ -32,6 +32,10 @@ Incidencias de fase 5.1 corregidas en código, con validación física pendiente
 
 La UI conserva una vista `Arc<Index>` mientras el worker único reconcilia y persiste con copy-on-write. Las snapshots se publican por lote a través de un canal acotado. Se mantienen navegación, foco y selección durante Smart, se muestra ruta/motivo/contadores acumulados y se ofrece cancelación explícita. El registro por ruta, motivo y duración es opt-in con `RETROTREE_SMART_TRACE=1`. La medición Windows está en `benchmarks/phase52-memory-windows.csv`. RetroTree se incrementa a `0.1.0-alpha.4`; Manager permanece en `0.1.0-alpha.1`. Validación física y ARM64 pendientes.
 
+### Alpha 5 — agrupaciones vacías y fluidez de lista
+
+Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización visible durante repetición de navegación RT-005. La versión del analizador pasa a `0.1.0-alpha.5`; Manager conserva `0.1.0-alpha.1`. La verificación local Windows está registrada en PROGRESS.md. La validación física de ambas correcciones en XF40H y la validación Linux/ARM64 siguen pendientes.
+
 ### Notas de versión previas a la instalación — mejora futura de Manager
 
 Permitir consultar los cambios entre la versión instalada y la disponible antes de confirmar una actualización, tanto desde GitHub Releases como desde paquetes locales. Este trabajo es posterior y no se implementa en fase 5.1. No añade dependencias de red ni modifica el protocolo actual.

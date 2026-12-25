@@ -6,6 +6,8 @@ Experimental alpha builds listed below were development artifacts and were not p
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - Experimental build prepared, not published
+
 ### Changed
 - Keep the global selection active by default. X selects or deselects the focused item, while Select clears the selection.
 - Make contextual actions state their scope explicitly and show selection feedback consistently in the map and list.
