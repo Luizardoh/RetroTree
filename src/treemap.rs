@@ -33,6 +33,7 @@ impl Rect {
 pub enum Target {
     Node(NodeId),
     Other(Vec<NodeId>),
+    Empty(Vec<NodeId>),
 }
 #[derive(Clone, Debug)]
 pub struct Block {
@@ -41,6 +42,18 @@ pub struct Block {
     pub level: u8,
     pub color_root: NodeId,
     pub parent: Option<usize>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZeroMetric {
+    Logical,
+    Physical,
+    Difference,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct ViewOptions {
+    pub expanded: bool,
+    pub show_empty: bool,
+    pub zero_metric: ZeroMetric,
 }
 #[derive(Clone, Copy, Debug)]
 struct Item {
@@ -230,18 +243,80 @@ pub fn layout_view_by(
     expanded: bool,
     weight: impl Fn(NodeId) -> u64,
 ) -> Vec<Block> {
+    layout_view_by_with_empty(
+        index,
+        ids,
+        bounds,
+        depth,
+        ViewOptions {
+            expanded,
+            show_empty: true,
+            zero_metric: ZeroMetric::Logical,
+        },
+        weight,
+    )
+}
+
+/// Layout real-size entries and expose known zero-weight entries through a
+/// separate virtual group. The group reserves display space without assigning
+/// any size to its members.
+pub fn layout_view_by_with_empty(
+    index: &Index,
+    ids: &[NodeId],
+    bounds: Rect,
+    depth: u8,
+    options: ViewOptions,
+    weight: impl Fn(NodeId) -> u64,
+) -> Vec<Block> {
     fn visit(
         index: &Index,
         ids: &[NodeId],
         r: Rect,
         levels: (u8, u8, Option<usize>, Option<NodeId>),
-        expanded: bool,
+        options: ViewOptions,
         weight: &impl Fn(NodeId) -> u64,
         out: &mut Vec<Block>,
     ) {
         let (depth, level, parent, root) = levels;
         if depth == 0 || r.area() == 0 {
             return;
+        }
+        let mut empty = Vec::new();
+        fn collect_empty(
+            index: &Index,
+            ids: &[NodeId],
+            options: ViewOptions,
+            weight: &impl Fn(NodeId) -> u64,
+            out: &mut Vec<NodeId>,
+        ) {
+            for &id in ids {
+                let node = &index.nodes()[id as usize];
+                let zero_size = match options.zero_metric {
+                    ZeroMetric::Logical => node.logical == 0,
+                    ZeroMetric::Physical => node.allocated == Some(0),
+                    ZeroMetric::Difference => node.logical == 0 && node.allocated == Some(0),
+                };
+                if !node.counted || !node.complete || weight(id) != 0 || !zero_size {
+                    continue;
+                }
+                match node.kind {
+                    EntryKind::File => {
+                        out.push(id);
+                    }
+                    EntryKind::Directory => {
+                        let children = children(index, id);
+                        if children.is_empty() {
+                            out.push(id);
+                        } else {
+                            collect_empty(index, &children, options, weight, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if options.show_empty {
+            collect_empty(index, ids, options, weight, &mut empty);
         }
         let items = ids
             .iter()
@@ -254,10 +329,20 @@ pub fn layout_view_by(
                 },
             })
             .collect();
-        for (target, rect) in tile(&cells(items, r, expanded), r) {
+        let empty_band = if empty.is_empty() || r.h == 0 {
+            0
+        } else {
+            22.min((r.h / 3).max(1))
+        };
+        let data_rect = Rect {
+            h: r.h.saturating_sub(empty_band),
+            ..r
+        };
+        for (target, rect) in tile(&cells(items, data_rect, options.expanded), data_rect) {
             let color_root = root.unwrap_or_else(|| match &target {
                 Target::Node(id) => *id,
                 Target::Other(v) => v[0],
+                Target::Empty(v) => v[0],
             });
             let child = match &target {
                 Target::Node(id) if index.nodes()[*id as usize].kind == EntryKind::Directory => {
@@ -290,12 +375,28 @@ pub fn layout_view_by(
                         &children(index, id),
                         inner,
                         (depth - 1, level + 1, Some(here), Some(color_root)),
-                        false,
+                        ViewOptions {
+                            expanded: false,
+                            ..options
+                        },
                         weight,
                         out,
                     );
                 }
             }
+        }
+        if empty_band > 0 {
+            out.push(Block {
+                target: Target::Empty(empty),
+                rect: Rect {
+                    y: r.y + data_rect.h as i32,
+                    h: empty_band,
+                    ..r
+                },
+                level,
+                color_root: root.unwrap_or(ids[0]),
+                parent,
+            });
         }
     }
     let mut out = Vec::new();
@@ -304,7 +405,7 @@ pub fn layout_view_by(
         ids,
         bounds,
         (depth.clamp(1, 6), 0, None, None),
-        expanded,
+        options,
         &weight,
         &mut out,
     );
@@ -465,6 +566,90 @@ mod hierarchy_tests {
         assert_eq!(children(&index, 0), ids);
     }
     #[test]
+    fn known_zero_size_entries_have_a_virtual_map_group() {
+        let index = sample();
+        let ids = children(&index, 1);
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            w: 420,
+            h: 240,
+        };
+        let blocks = layout_view_by_with_empty(
+            &index,
+            &ids,
+            bounds,
+            1,
+            ViewOptions {
+                expanded: false,
+                show_empty: true,
+                zero_metric: ZeroMetric::Logical,
+            },
+            |id| index.nodes()[id as usize].logical,
+        );
+        let empty = blocks
+            .iter()
+            .find(|b| matches!(b.target, Target::Empty(_)))
+            .unwrap();
+        assert_eq!(empty.target, Target::Empty(vec![3]));
+        assert_eq!(empty.rect.h, 22);
+        assert!(blocks.iter().any(|b| b.target == Target::Node(2)));
+        assert!(!blocks.iter().any(|b| b.target == Target::Node(3)));
+
+        let inside_group = layout_view_by_with_empty(
+            &index,
+            match &empty.target {
+                Target::Empty(ids) => ids,
+                _ => unreachable!(),
+            },
+            empty.rect,
+            1,
+            ViewOptions {
+                expanded: false,
+                show_empty: false,
+                zero_metric: ZeroMetric::Logical,
+            },
+            |id| index.nodes()[id as usize].logical,
+        );
+        assert!(inside_group.is_empty());
+    }
+    #[test]
+    fn physical_empty_group_requires_known_complete_zero_allocation() {
+        let mut index = sample();
+        index.nodes[1].allocated = Some(0);
+        index.nodes[3].allocated = Some(0);
+        let sparse = crate::test_support::add(&mut index, 1, "sparse.rom", EntryKind::File, 8);
+        index.nodes[sparse as usize].allocated = Some(0);
+        let ids = children(&index, 1);
+        let blocks = layout_view_by_with_empty(
+            &index,
+            &ids,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 200,
+            },
+            1,
+            ViewOptions {
+                expanded: false,
+                show_empty: true,
+                zero_metric: ZeroMetric::Physical,
+            },
+            |id| index.nodes()[id as usize].allocated.unwrap_or(0),
+        );
+        let Some(Target::Empty(empty)) = blocks
+            .iter()
+            .find(|b| matches!(b.target, Target::Empty(_)))
+            .map(|b| &b.target)
+        else {
+            panic!("missing physical zero group")
+        };
+        assert!(empty.contains(&3));
+        assert!(empty.contains(&sparse));
+        assert!(!empty.contains(&2));
+    }
+    #[test]
     fn depth_and_mixed_children_use_real_ids() {
         let index = sample();
         let ids = children(&index, 0);
@@ -477,11 +662,12 @@ mod hierarchy_tests {
         let flat = layout(&index, &ids, r, 1);
         let nested = layout(&index, &ids, r, 2);
         assert_eq!(flat.len(), 2);
-        assert_eq!(nested.len(), 3);
+        assert_eq!(nested.len(), 4);
         let parent = nested.iter().find(|b| b.target == Target::Node(1)).unwrap();
         let child = nested.iter().find(|b| b.target == Target::Node(2)).unwrap();
         assert!(parent.rect.contains(child.rect));
         assert!(!nested.iter().any(|b| b.target == Target::Node(3)));
+        assert!(nested.iter().any(|b| b.target == Target::Empty(vec![3])));
         assert!(children(&index, 1).contains(&3));
     }
     #[test]

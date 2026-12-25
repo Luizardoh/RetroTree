@@ -20,7 +20,7 @@ Incluye selección múltiple global inmediata con X, alcance separado de accione
 
 La visualización de notas de cambio al actualizar queda como mejora futura de Manager para Releases online y paquetes locales. No forma parte de este incremento.
 
-Pendientes de fase 5.1, con alcance separado de la validación funcional básica de fase 5:
+Incidencias de fase 5.1 corregidas en Alpha 4, con validación física pendiente:
 
 - RT-001 — atajo START + SELECT para salir.
 - RT-002 — organización del menú de modos de escaneo.

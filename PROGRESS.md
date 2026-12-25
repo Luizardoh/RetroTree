@@ -1,6 +1,14 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
+### Correcciones RT-001, RT-002 y RT-003 — Alpha 4
+
+- RT-001 implementa START + SELECT en ambos órdenes. Las pulsaciones individuales de START/SELECT se difieren hasta soltar el botón y se descartan al completar el atajo. Si hay trabajo activo se solicita cancelación y se espera el cierre seguro. Pruebas cubren los dos órdenes y el mapeo SDL de Start/Back.
+- RT-002 reemplaza las filas independientes por una entrada neutral «Modo de escaneo: <activo>». A abre un submenú con explicaciones breves y B cancela. La elección se persiste bajo el directorio de caché configurado. Inteligente, Manual y Completo conservan sus rutas de operación.
+- RT-003 añade el grupo virtual «Elementos vacíos (N)» para entradas completas de tamaño cero según la métrica activa. No altera el tamaño real ni el porcentaje. El grupo abre una lista de solo lectura y no ofrece selección ni eliminación directa. Las ramas desconocidas o incompletas no se clasifican como vacías.
+- Pruebas nuevas cubren atajo y orden de pulsación, menú y persistencia del modo, composición del grupo virtual en métrica lógica y física, acceso por lista y ausencia de acciones destructivas sobre el grupo. En Windows pasaron `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --all-targets --locked` (127 pruebas) y `cargo build --workspace --release --locked`.
+- Se mantiene RetroTree en `0.1.0-alpha.4` y Manager en `0.1.0-alpha.1`. No se ha hecho push ni publicado un release. La validación con mando físico y la legibilidad del menú/treemap en XF40H quedan pendientes.
+
 ### Fase 5.2 — navegación concurrente con Smart y Alpha 4
 
 - Se corrigió RT-004 manteniendo una snapshot `Arc<Index>` de solo lectura en la UI mientras el único worker conserva la sesión escribible. El copy-on-write crea una copia estimada solo cuando se publica una mutación mientras la vista anterior sigue referenciada. Las snapshots tienen cola acotada de una y se publican por lotes. No se mantiene un lock durante I/O.

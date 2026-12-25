@@ -48,6 +48,7 @@ impl Tab {
 pub struct Location {
     pub path: PathBuf,
     pub groups: Vec<Vec<NodeId>>,
+    pub empty_group: bool,
 }
 #[derive(Debug)]
 pub struct Browser {
@@ -62,6 +63,7 @@ pub struct Browser {
 enum SavedFocus {
     Path(PathBuf),
     Other(Vec<NodeId>),
+    Empty(Vec<NodeId>),
 }
 #[derive(Debug)]
 pub struct Checkpoint {
@@ -98,11 +100,19 @@ impl Browser {
                     .push((self.location.clone(), Some(target.clone())));
                 self.location.path = index.relative_path(*id);
                 self.location.groups.clear();
+                self.location.empty_group = false;
             }
             Target::Other(ids) if ids.len() > 1 => {
                 self.history
                     .push((self.location.clone(), Some(target.clone())));
                 self.location.groups.push(ids.clone());
+                self.location.empty_group = false;
+            }
+            Target::Empty(ids) if !ids.is_empty() => {
+                self.history
+                    .push((self.location.clone(), Some(target.clone())));
+                self.location.groups.push(ids.clone());
+                self.location.empty_group = true;
             }
             _ => return false,
         }
@@ -150,12 +160,14 @@ impl Browser {
             let mut l = l.clone();
             if !l.groups.iter().all(|g| group_safe(g)) {
                 l.groups.clear();
+                l.empty_group = false;
             }
             l
         };
         let focus = |t: &Option<Target>| match t {
             Some(Target::Node(id)) => Some(SavedFocus::Path(index.relative_path(*id))),
             Some(Target::Other(ids)) if group_safe(ids) => Some(SavedFocus::Other(ids.clone())),
+            Some(Target::Empty(ids)) if group_safe(ids) => Some(SavedFocus::Empty(ids.clone())),
             _ => None,
         };
         Checkpoint {
@@ -172,12 +184,15 @@ impl Browser {
         let focus = |t: Option<SavedFocus>| match t {
             Some(SavedFocus::Path(p)) => index.find(&p).map(Target::Node),
             Some(SavedFocus::Other(ids)) => Some(Target::Other(ids)),
+            Some(SavedFocus::Empty(ids)) => Some(Target::Empty(ids)),
             None => None,
         };
         let groups = saved.location.groups.clone();
+        let empty_group = saved.location.empty_group;
         self.location = saved.location;
         self.reconcile(index);
         self.location.groups = groups;
+        self.location.empty_group = empty_group;
         self.history = saved
             .history
             .into_iter()
@@ -200,6 +215,7 @@ impl Browser {
             }
         }
         self.location.groups.clear();
+        self.location.empty_group = false;
         self.history.clear();
         self.focus = None;
     }

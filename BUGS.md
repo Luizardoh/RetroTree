@@ -11,16 +11,16 @@ Este documento registra defectos, problemas de usabilidad y pequeñas mejoras de
 
 Conservar las incidencias corregidas y validadas en el historial. Registrar la versión de resolución y la evidencia de validación al avanzar de estado.
 
-## Incidencias pendientes
+## Incidencias registradas
 
 ### RT-001 — Ausencia del atajo START + SELECT para salir
 
 - **Componente** Analizador
 - **Tipo** Defecto funcional de compatibilidad
 - **Prioridad** Baja
-- **Estado** Pendiente
+- **Estado** Corregida en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.2
-- **Versión de resolución** Pendiente
+- **Versión de resolución** 0.1.0-alpha.4
 
 #### Comportamiento observado
 
@@ -47,9 +47,9 @@ Evaluar posteriormente la conveniencia de compartir este comportamiento con Retr
 - **Componente** Analizador
 - **Tipo** Usabilidad
 - **Prioridad** Baja
-- **Estado** Pendiente
+- **Estado** Corregida en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.2
-- **Versión de resolución** Pendiente
+- **Versión de resolución** 0.1.0-alpha.4
 
 #### Comportamiento observado
 
@@ -113,9 +113,9 @@ El modo predeterminado será Inteligente cuando no exista una preferencia guarda
 - **Componente** Analizador
 - **Tipo** Usabilidad / representación gráfica
 - **Prioridad** Baja
-- **Estado** Pendiente
+- **Estado** Corregida en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.3
-- **Versión de resolución** Pendiente
+- **Versión de resolución** 0.1.0-alpha.4
 
 #### Comportamiento observado
 
@@ -177,7 +177,9 @@ Permitir navegar de inmediato con el índice de caché mientras Smart comprueba 
 
 ## Historial de incidencias resueltas
 
-Todavía no hay incidencias registradas en esta sección.
+- RT-001 — Alpha 4 agrega el atajo START + SELECT con cierre seguro y evita despachar las acciones individuales al formar la combinación. Pruebas automáticas cubren ambos órdenes y el mapeo SDL Start/Back. Validación física pendiente.
+- RT-002 — Alpha 4 agrupa los modos en un submenú con modo activo neutral, descripciones breves y preferencia persistente. El modo seleccionado conserva sus reglas de operación. Validación visual y física pendiente.
+- RT-003 — Alpha 4 expone entradas completas de tamaño cero mediante «Elementos vacíos (N)», como grupo virtual sin tamaño ni porcentaje asignado. La lista permite acceder a los elementos y el grupo no ofrece selección ni borrado directo. Validación en dispositivo pendiente.
 
 
 

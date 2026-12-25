@@ -20,9 +20,11 @@ Experimental alpha builds listed below were development artifacts and were not p
 - Keep a valid cached index available for navigation while Smart checks run asynchronously.
 - Publish bounded reconciled index snapshots, preserve navigation and selection, and allow explicit Smart cancellation.
 - Add opt-in per-route Smart diagnostics and Windows COW memory measurements for 1k/10k/100k fixtures.
+- Add the START + SELECT exit chord, a scan-mode submenu with persisted preference, and a virtual treemap group for known zero-size entries.
 
 ### Fixed
 - Remove the startup navigation lock caused by transferring the only index session to the Smart worker.
+- Prevent START + SELECT from firing either individual action, clarify scan-mode selection, and make complete zero-size entries reachable from the treemap without inventing storage size.
 
 ## [0.1.0-alpha.3] - Experimental build prepared, not published
 

@@ -19,6 +19,7 @@ use sdl2::{
     pixels::Color,
 };
 use sdl2::{render::Canvas, video::Window};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use worker::{Job, Worker};
@@ -41,6 +42,75 @@ enum Action {
     Start,
     Select,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ChordSource {
+    Keyboard,
+    Controller(u32),
+    Joystick(u32),
+}
+#[derive(Default)]
+struct ChordState {
+    start: bool,
+    select: bool,
+    pending: Option<Action>,
+}
+#[derive(Default)]
+struct ExitChord(HashMap<ChordSource, ChordState>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChordOutcome {
+    Wait,
+    Action(Action),
+    Exit,
+}
+impl ExitChord {
+    fn update(&mut self, source: ChordSource, action: Action, down: bool) -> ChordOutcome {
+        if !matches!(action, Action::Start | Action::Select) {
+            return ChordOutcome::Wait;
+        }
+        let state = self.0.entry(source).or_default();
+        if down {
+            let held = match action {
+                Action::Start => &mut state.start,
+                Action::Select => &mut state.select,
+                _ => unreachable!(),
+            };
+            if *held {
+                return ChordOutcome::Wait;
+            }
+            *held = true;
+            if state.start && state.select {
+                state.pending = None;
+                ChordOutcome::Exit
+            } else {
+                state.pending = Some(action);
+                ChordOutcome::Wait
+            }
+        } else {
+            match action {
+                Action::Start => state.start = false,
+                Action::Select => state.select = false,
+                _ => unreachable!(),
+            }
+            let pending = state.pending == Some(action);
+            if pending {
+                state.pending = None;
+            } else {
+                let released = !state.start && !state.select;
+                if released {
+                    self.0.remove(&source);
+                }
+            }
+            if pending {
+                ChordOutcome::Action(action)
+            } else {
+                ChordOutcome::Wait
+            }
+        }
+    }
+    fn remove(&mut self, source: ChordSource) {
+        self.0.remove(&source);
+    }
+}
 #[derive(Clone)]
 enum Command {
     Status,
@@ -53,6 +123,7 @@ enum Command {
     Verify(bool),
     DeleteFocused,
     DeleteSelected,
+    ModeMenu,
     Mode(Mode),
     Rebuild,
     Reload,
@@ -72,6 +143,7 @@ impl Command {
             Self::Verify(true) | Self::Rebuild => IconName::Refresh,
             Self::DeleteFocused | Self::DeleteSelected => IconName::Delete,
             Self::ClearSelection => IconName::Close,
+            Self::ModeMenu => IconName::Settings,
             Self::Mode(_) => IconName::Settings,
             Self::Reload | Self::Compact => IconName::Database,
             Self::Cancel => IconName::Close,
@@ -100,6 +172,7 @@ struct Row {
     size: u64,
     marked: bool,
 }
+type MapKey = (u64, PathBuf, u64, u8, bool, u32, u32, Metric);
 #[derive(Default)]
 struct Scene {
     blocks: Vec<Visual>,
@@ -193,6 +266,38 @@ fn kind(k: EntryKind) -> &'static str {
         EntryKind::Unknown => "Desconocido",
     }
 }
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Smart => "Inteligente",
+        Mode::Manual => "Manual",
+        Mode::Full => "Completo",
+    }
+}
+fn load_mode(dir: &std::path::Path) -> Mode {
+    match std::fs::read_to_string(dir.join("scan-mode"))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .as_deref()
+    {
+        Some("manual") => Mode::Manual,
+        Some("full") => Mode::Full,
+        _ => Mode::Smart,
+    }
+}
+fn save_mode(dir: &std::path::Path, mode: Mode) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(std::io::Error::other(
+            "directorio de preferencias no configurado",
+        ));
+    }
+    std::fs::create_dir_all(dir)?;
+    let value = match mode {
+        Mode::Smart => "smart\n",
+        Mode::Manual => "manual\n",
+        Mode::Full => "full\n",
+    };
+    std::fs::write(dir.join("scan-mode"), value)
+}
 fn icon_for(k: EntryKind) -> IconName {
     match k {
         EntryKind::Directory => IconName::Folder,
@@ -242,7 +347,7 @@ struct App {
     started: Instant,
     checkpoint: Option<retrotree::browser::Checkpoint>,
     generation: u64,
-    map_key: Option<(u64, PathBuf, u64, u8, u32, u32, Metric)>,
+    map_key: Option<MapKey>,
     metrics: Metrics,
     metric_chosen: bool,
     activity: &'static str,
@@ -267,9 +372,11 @@ impl App {
     }
 
     fn new(root: Option<PathBuf>, dir: Option<PathBuf>, w: u32, h: u32) -> Self {
+        let dir = worker::cache_dir(dir);
+        let mode = load_mode(&dir);
         let mut app = Self {
             root: root.clone(),
-            dir: worker::cache_dir(dir),
+            dir,
             roots: Vec::new(),
             session: None,
             view_index: None,
@@ -277,7 +384,7 @@ impl App {
             startup_cache_check: false,
             capacity: None,
             browser: Browser::default(),
-            mode: Mode::Smart,
+            mode,
             scene: Scene::default(),
             modal: None,
             message: String::new(),
@@ -302,7 +409,7 @@ impl App {
             smart_path: None,
         };
         if let Some(root) = root {
-            app.start(Job::Open(root, false));
+            app.start(Job::Open(root, app.mode == Mode::Full));
         } else {
             app.browser.tab = Tab::Units;
             app.message = "Configure una raíz con --scan-root".into();
@@ -507,6 +614,7 @@ impl App {
             self.browser.location.path.clone(),
             group_hash,
             self.browser.depth,
+            self.browser.location.empty_group,
             f.map.w,
             f.map.h,
             self.metrics.metric,
@@ -532,12 +640,20 @@ impl App {
             if self.map_key.as_ref() == Some(&key) {
                 scene.blocks = std::mem::take(&mut self.scene.blocks);
             } else {
-                for block in treemap::layout_view_by(
+                for block in treemap::layout_view_by_with_empty(
                     index,
                     &ids,
                     f.map,
                     self.browser.depth,
-                    !self.browser.location.groups.is_empty(),
+                    treemap::ViewOptions {
+                        expanded: !self.browser.location.groups.is_empty(),
+                        show_empty: !self.browser.location.empty_group,
+                        zero_metric: match self.metrics.metric {
+                            Metric::Logical => treemap::ZeroMetric::Logical,
+                            Metric::Physical => treemap::ZeroMetric::Physical,
+                            Metric::Difference => treemap::ZeroMetric::Difference,
+                        },
+                    },
                     |id| self.metrics.weight(index, id),
                 ) {
                     let (label, k, marked, complete) = match &block.target {
@@ -555,6 +671,12 @@ impl App {
                             EntryKind::Special,
                             false,
                             false,
+                        ),
+                        Target::Empty(ids) => (
+                            format!("Elementos vacíos ({})", ids.len()),
+                            EntryKind::Special,
+                            false,
+                            true,
                         ),
                     };
                     scene.blocks.push(Visual {
@@ -672,6 +794,14 @@ impl App {
                 ),
                 "A expandir · B regresar".into(),
             ],
+            Some(Target::Empty(ids)) => vec![
+                format!(
+                    "Elementos vacíos · {} elementos · agrupación virtual",
+                    ids.len()
+                ),
+                "No se asigna tamaño ni porcentaje a esta agrupación".into(),
+                "A abrir · B regresar".into(),
+            ],
             _ => vec!["Sin selección".into()],
         };
     }
@@ -679,7 +809,7 @@ impl App {
         let next = self.browser.tab.step(forward);
         if self.browser.tab == Tab::Map
             && next == Tab::List
-            && let Some(Target::Other(ids)) = &self.browser.focus
+            && let Some(Target::Other(ids) | Target::Empty(ids)) = &self.browser.focus
             && let Some(&first) = ids.first()
         {
             // Listing the current location must not implicitly expand Otros.
@@ -712,6 +842,9 @@ impl App {
             return;
         };
         if self.browser.enter(&index, target.clone()) {
+            if matches!(target, Target::Empty(_)) {
+                self.browser.tab = Tab::List;
+            }
             self.row = 0;
             self.dirty = true;
             if self.mode == Mode::Smart
@@ -793,6 +926,7 @@ impl App {
                     }
                 }
                 Target::Other(_) => items.push(("Abrir".into(), Command::Open)),
+                Target::Empty(_) => items.push(("Abrir".into(), Command::Open)),
             }
         }
         if self.browser.tab == Tab::List {
@@ -930,9 +1064,10 @@ impl App {
                 "Diferencia absoluta".into(),
                 Command::Metric(Metric::Difference),
             ),
-            ("Modo inteligente".into(), Command::Mode(Mode::Smart)),
-            ("Modo manual".into(), Command::Mode(Mode::Manual)),
-            ("Modo completo".into(), Command::Mode(Mode::Full)),
+            (
+                format!("Modo de escaneo: {}", mode_name(self.mode)),
+                Command::ModeMenu,
+            ),
             ("Cargar caché".into(), Command::Reload),
             ("Escaneo completo".into(), Command::Rebuild),
             ("Compactar caché".into(), Command::Compact),
@@ -1036,6 +1171,47 @@ impl App {
             Command::DeleteFocused => self.confirm_delete(false),
             Command::DeleteSelected => self.confirm_delete(true),
             Command::ClearSelection => self.clear_selection(),
+            Command::ModeMenu => {
+                self.modal = Some(Modal::Menu(
+                    "Modo de escaneo".into(),
+                    vec![
+                        (
+                            format!(
+                                "{} Inteligente · verifica cambios",
+                                if self.mode == Mode::Smart {
+                                    "[actual]"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            Command::Mode(Mode::Smart),
+                        ),
+                        (
+                            format!(
+                                "{} Manual · actualiza bajo solicitud",
+                                if self.mode == Mode::Manual {
+                                    "[actual]"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            Command::Mode(Mode::Manual),
+                        ),
+                        (
+                            format!(
+                                "{} Completo · recorre la raíz",
+                                if self.mode == Mode::Full {
+                                    "[actual]"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            Command::Mode(Mode::Full),
+                        ),
+                    ],
+                    0,
+                ));
+            }
             Command::Cancel => {
                 if let Some(w) = &self.worker {
                     w.cancel();
@@ -1048,10 +1224,31 @@ impl App {
             }
             Command::Exit => self.request_exit(),
             Command::Mode(m) => {
+                if self.worker.is_some() {
+                    self.notice =
+                        Some("Espere a que termine la operación antes de cambiar el modo".into());
+                    return;
+                }
+                let previous = self.mode;
+                if previous == m {
+                    self.message = format!("Modo de escaneo: {}", mode_name(m));
+                    return;
+                }
                 self.mode = m;
-                self.message = format!("Modo {m:?}");
+                self.message = format!("Modo de escaneo: {}", mode_name(m));
+                if let Err(error) = save_mode(&self.dir, m) {
+                    self.notice = Some(format!("No se pudo guardar la preferencia: {error}"));
+                }
                 if m == Mode::Full {
                     self.command(Command::Rebuild);
+                } else if m == Mode::Smart
+                    && previous != Mode::Smart
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.origin == retrotree::filesystem::cache::Origin::Cache)
+                {
+                    self.start(Job::SmartRefresh);
                 }
             }
             Command::Rebuild | Command::Reload => {
@@ -1487,7 +1684,7 @@ impl App {
             Tab::Map => {
                 for v in &self.scene.blocks {
                     let r = v.block.rect;
-                    let other = matches!(v.block.target, Target::Other(_));
+                    let other = matches!(v.block.target, Target::Other(_) | Target::Empty(_));
                     fill(
                         c,
                         r,
@@ -1919,15 +2116,7 @@ impl App {
                 if let Modal::Menu(_, items, _) = modal {
                     let icon = items[start + j].1.icon();
                     t.icon(c, icon, rect(r.x + 3, r.y + 2, icon_size, icon_size), MUTED)?;
-                    let text_color = if let Modal::Menu(_, items, _) = modal {
-                        match &items[start + j].1 {
-                            Command::Mode(mode) if *mode == self.mode => ACCENT,
-                            Command::Mode(_) => Color::RGB(106, 204, 126),
-                            _ => WHITE,
-                        }
-                    } else {
-                        WHITE
-                    };
+                    let text_color = WHITE;
                     t.draw(
                         c,
                         s,
@@ -2002,6 +2191,19 @@ fn button(b: Button) -> Option<Action> {
         _ => return None,
     })
 }
+fn route_chord(
+    app: &mut App,
+    chord: &mut ExitChord,
+    source: ChordSource,
+    action: Action,
+    down: bool,
+) {
+    match chord.update(source, action, down) {
+        ChordOutcome::Wait => {}
+        ChordOutcome::Action(action) => app.action(action),
+        ChordOutcome::Exit => app.request_exit(),
+    }
+}
 fn controller_down_action(event: &Event) -> Option<(u32, Action)> {
     let Event::ControllerButtonDown {
         which,
@@ -2043,6 +2245,7 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut text = Text::new(&creator)?;
     let mut events = sdl.event_pump()?;
     let mut app = App::new(root, dir, 640, 480);
+    let mut exit_chord = ExitChord::default();
     let fps = std::env::var("RETROTREE_FPS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -2081,7 +2284,18 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                     ..
                 } => {
                     if let Some(a) = key(k) {
-                        app.action(a);
+                        if matches!(a, Action::Start | Action::Select) {
+                            route_chord(&mut app, &mut exit_chord, ChordSource::Keyboard, a, true);
+                        } else {
+                            app.action(a);
+                        }
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(k), ..
+                } => {
+                    if let Some(a @ (Action::Start | Action::Select)) = key(k) {
+                        route_chord(&mut app, &mut exit_chord, ChordSource::Keyboard, a, false);
                     }
                 }
                 Event::ControllerButtonDown {
@@ -2107,7 +2321,17 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                         && let Some((mapped_which, a)) = mapped_button
                         && mapped_which == which
                     {
-                        app.action(a);
+                        if matches!(a, Action::Start | Action::Select) {
+                            route_chord(
+                                &mut app,
+                                &mut exit_chord,
+                                ChordSource::Controller(which),
+                                a,
+                                true,
+                            );
+                        } else {
+                            app.action(a);
+                        }
                     }
                 }
                 Event::ControllerButtonUp {
@@ -2122,6 +2346,14 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                     };
                     if let Some(direction) = direction {
                         navigation.dpad(which, direction, false);
+                    } else if let Some(a @ (Action::Start | Action::Select)) = button(b) {
+                        route_chord(
+                            &mut app,
+                            &mut exit_chord,
+                            ChordSource::Controller(which),
+                            a,
+                            false,
+                        );
                     }
                 }
                 Event::ControllerDeviceAdded { which, .. } => {
@@ -2134,10 +2366,14 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                         raw.push(j);
                     }
                 }
-                Event::JoyDeviceRemoved { which, .. } => raw.retain(|j| j.instance_id() != which),
+                Event::JoyDeviceRemoved { which, .. } => {
+                    exit_chord.remove(ChordSource::Joystick(which));
+                    raw.retain(|j| j.instance_id() != which)
+                }
                 Event::ControllerDeviceRemoved { which, .. } => {
                     triggers.remove(which);
                     navigation.remove(which);
+                    exit_chord.remove(ChordSource::Controller(which));
                     opened_controllers.retain(|c| c.instance_id() != which)
                 }
                 Event::ControllerAxisMotion {
@@ -2174,7 +2410,32 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                     which, button_idx, ..
                 } if raw.iter().any(|j| j.instance_id() == which) => {
                     if let Some(Some(a)) = raw_buttons.get(button_idx as usize) {
-                        app.action(*a);
+                        if matches!(a, Action::Start | Action::Select) {
+                            route_chord(
+                                &mut app,
+                                &mut exit_chord,
+                                ChordSource::Joystick(which),
+                                *a,
+                                true,
+                            );
+                        } else {
+                            app.action(*a);
+                        }
+                    }
+                }
+                Event::JoyButtonUp {
+                    which, button_idx, ..
+                } if raw.iter().any(|j| j.instance_id() == which) => {
+                    if let Some(Some(a @ (Action::Start | Action::Select))) =
+                        raw_buttons.get(button_idx as usize)
+                    {
+                        route_chord(
+                            &mut app,
+                            &mut exit_chord,
+                            ChordSource::Joystick(which),
+                            *a,
+                            false,
+                        );
                     }
                 }
                 Event::ControllerAxisMotion {
@@ -2501,6 +2762,13 @@ fn selectable_blocks(blocks: &[Visual]) -> Vec<usize> {
                     result.push(i);
                 }
             }
+            Target::Empty(ids) if !ids.is_empty() => {
+                let members: std::collections::HashSet<_> = ids.iter().copied().collect();
+                if members.len() == ids.len() && members.is_disjoint(&seen) {
+                    seen.extend(members);
+                    result.push(i);
+                }
+            }
             _ => {}
         }
     }
@@ -2514,12 +2782,12 @@ fn reconcile_map_focus(blocks: &[Visual], focus: Option<&Target>) -> Option<Targ
         .copied()
         .find(|&i| Some(&blocks[i].block.target) == focus)
         .or_else(|| {
-            let Some(Target::Node(id)) = focus else {
-                return None;
-            };
-            candidates.iter().copied().find(
-                |&i| matches!(&blocks[i].block.target, Target::Other(ids) if ids.contains(id)),
-            )
+            match focus {
+                Some(Target::Node(id)) => candidates.iter().copied().find(|&i| {
+                    matches!(&blocks[i].block.target, Target::Other(ids) | Target::Empty(ids) if ids.contains(id))
+                }),
+                _ => None,
+            }
         })
         .or_else(|| candidates.first().copied())
         .map(|i| blocks[i].block.target.clone())
@@ -2578,6 +2846,101 @@ mod tests {
     use std::fs;
     use std::path::Path;
     #[test]
+    fn start_select_exit_chord_works_in_both_press_orders_without_actions() {
+        assert_eq!(button(Button::Start), Some(Action::Start));
+        assert_eq!(button(Button::Back), Some(Action::Select));
+        for (first, second) in [
+            (Action::Start, Action::Select),
+            (Action::Select, Action::Start),
+        ] {
+            let mut chord = ExitChord::default();
+            let source = ChordSource::Keyboard;
+            assert_eq!(chord.update(source, first, true), ChordOutcome::Wait);
+            assert_eq!(chord.update(source, second, true), ChordOutcome::Exit);
+            assert_eq!(chord.update(source, first, false), ChordOutcome::Wait);
+            assert_eq!(chord.update(source, second, false), ChordOutcome::Wait);
+            assert_eq!(chord.update(source, second, true), ChordOutcome::Wait);
+            assert_eq!(
+                chord.update(source, second, false),
+                ChordOutcome::Action(second)
+            );
+        }
+    }
+
+    #[test]
+    fn scan_mode_menu_is_single_neutral_entry_and_persists_choice() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("retrotree-mode-{}-{nonce}", std::process::id()));
+        let mut app = App::new(None, Some(dir.clone()), 640, 480);
+        assert_eq!(app.mode, Mode::Smart);
+        app.command(Command::ModeMenu);
+        let Some(Modal::Menu(title, options, _)) = app.modal.take() else {
+            panic!("missing scan-mode submenu")
+        };
+        assert_eq!(title, "Modo de escaneo");
+        assert_eq!(options.len(), 3);
+        assert!(options.iter().any(|(label, _)| label.contains("Manual")));
+        assert!(options.iter().any(|(label, _)| label.contains("[actual]")));
+        app.command(Command::Mode(Mode::Manual));
+        assert_eq!(app.mode, Mode::Manual);
+        assert_eq!(load_mode(&dir), Mode::Manual);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_virtual_map_group_opens_as_read_only_list() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("retrotree-empty-{}-{nonce}", std::process::id()));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("empty.rom"), []).unwrap();
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let index = std::sync::Arc::clone(&session.index);
+        let id = index.find(Path::new("empty.rom")).unwrap();
+        let mut app = App::new(None, None, 640, 480);
+        app.mode = Mode::Manual;
+        app.session = Some(session);
+        app.browser.focus = Some(Target::Empty(vec![id]));
+        app.context();
+        let Some(Modal::Menu(_, actions, _)) = app.modal.take() else {
+            panic!("missing contextual menu")
+        };
+        assert!(
+            actions
+                .iter()
+                .any(|(_, command)| matches!(command, Command::Open))
+        );
+        assert!(!actions.iter().any(|(_, command)| matches!(
+            command,
+            Command::DeleteFocused | Command::DeleteSelected | Command::Mark
+        )));
+        app.browser.tab = Tab::Map;
+        app.browser.focus = Some(Target::Empty(vec![id]));
+        app.open();
+        assert_eq!(app.browser.tab, Tab::List);
+        assert_eq!(app.browser.ids(&index), vec![id]);
+        assert!(app.browser.location.empty_group);
+        assert!(app.browser.back());
+        assert!(!app.browser.location.empty_group);
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
     fn smart_worker_keeps_cached_navigation_available_and_reconciles_view() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2635,7 +2998,7 @@ mod tests {
         app.rebuild_scene();
         let focused = app.browser.focus.as_ref().and_then(|target| match target {
             Target::Node(id) => Some(index.relative_path(*id)),
-            Target::Other(_) => None,
+            Target::Other(_) | Target::Empty(_) => None,
         });
         assert_eq!(focused.as_deref(), Some(Path::new("sub")));
         let _ = fs::remove_dir_all(dir);
