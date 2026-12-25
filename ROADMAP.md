@@ -25,7 +25,11 @@ Pendientes de fase 5.1, con alcance separado de la validación funcional básica
 - RT-001 — atajo START + SELECT para salir.
 - RT-002 — organización del menú de modos de escaneo.
 - RT-003 — representación y acceso a elementos vacíos en el treemap.
-- RT-004 — investigación y corrección del bloqueo de navegación durante verificaciones automáticas de Smart.
+- RT-004 — corregida en fase 5.2. La validación física de navegación durante Smart permanece pendiente.
+
+### Fase 5.2 — Smart en segundo plano y navegación concurrente
+
+La UI conserva una vista `Arc<Index>` mientras el worker único reconcilia y persiste con copy-on-write. Las snapshots se publican por lote a través de un canal acotado. Se mantienen navegación, foco y selección durante Smart, se muestra ruta/motivo/contadores acumulados y se ofrece cancelación explícita. El registro por ruta, motivo y duración es opt-in con `RETROTREE_SMART_TRACE=1`. La medición Windows está en `benchmarks/phase52-memory-windows.csv`. RetroTree se incrementa a `0.1.0-alpha.4`; Manager permanece en `0.1.0-alpha.1`. Validación física y ARM64 pendientes.
 
 ### Notas de versión previas a la instalación — mejora futura de Manager
 

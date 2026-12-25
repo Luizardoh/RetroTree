@@ -1,6 +1,16 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
+### Fase 5.2 — navegación concurrente con Smart y Alpha 4
+
+- Se corrigió RT-004 manteniendo una snapshot `Arc<Index>` de solo lectura en la UI mientras el único worker conserva la sesión escribible. El copy-on-write crea una copia estimada solo cuando se publica una mutación mientras la vista anterior sigue referenciada. Las snapshots tienen cola acotada de una y se publican por lotes. No se mantiene un lock durante I/O.
+- Al cargar una caché válida, Smart sigue comprobando la raíz, diferencias observables, ramas nuevas e incompletas. La navegación por mapa/lista, entrada, regreso, selección y propiedades permanecen utilizables. La reconciliación conserva rutas y selección por ruta. B no cancela Smart. El menú Start ofrece cancelación explícita. La eliminación se deshabilita temporalmente y explica el motivo. El escaneo inicial sin caché continúa ocupando la interfaz hasta que haya un índice navegable.
+- El estado Smart muestra ruta actual, motivo y contadores acumulados de directorios y entradas, sin porcentaje inventado. `RETROTREE_SMART_TRACE=1` habilita diagnóstico local por ruta, motivo y duración. No se guarda un registro persistente por defecto.
+- Pruebas nuevas: snapshot inmutable durante COW, publicaciones reconciliadas y prueba GUI de apertura, cambio de vista, selección, regreso y reconciliación durante el worker. Una prueba de caché confirma que las reconciliaciones ya persistidas sobreviven a la cancelación. Pruebas automatizadas ejecutadas en Windows.
+- Medición con el benchmark existente de fase 4 y tres ejecuciones por tamaño. Estimación de COW a partir de memoria de nodos y nombres: 412.802 B (1.000), 3.495.581 B (10.000) y 29.965.216 B (100.000). Medianas de RSS base → pico con UI: 7,61 → 7,88 MiB (1.000), 9,80 → 13,84 MiB (10.000), 32,54 → 63,93 MiB (100.000), con incrementos respectivos de 0,27, 4,04 y 31,39 MiB. El pico incluye render/UI y no se atribuye solo al índice. Tabla reproducible en `benchmarks/phase52-memory-windows.csv` y script `scripts/phase52-memory-bench.ps1`.
+- `cargo fmt --all -- --check`, Clippy con `-D warnings`, `cargo test --workspace --all-targets --locked` y compilación release con dependencias bloqueadas se completaron correctamente para el cierre. Windows no compila ni valida el backend Linux/ARM64. La navegación con Smart en XF40H, el uso de memoria del dispositivo y la comprobación del workflow Experimental ROCKNIX ARM64 siguen pendientes.
+- RetroTree sube de `0.1.0-alpha.3` a `0.1.0-alpha.4`. Manager conserva `0.1.0-alpha.1`. No se hizo push ni se publicó un release.
+
 Estado: fase 4 validada inicialmente en XF40H con AURKNIX. Fase 4.1 pendiente de validación física. Fases 2 y 3 cerradas provisionalmente. La validación visual manual de Windows sigue pendiente.
 
 ### Validación física inicial de fase 4

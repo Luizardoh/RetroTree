@@ -14,6 +14,16 @@ Experimental alpha builds listed below were development artifacts and were not p
 ### Fixed
 - Reconcile cached incomplete branches during Smart updates even when their immediate child listing is unchanged, and recursively index newly discovered directories.
 
+## [0.1.0-alpha.4] - Experimental build prepared, not published
+
+### Added
+- Keep a valid cached index available for navigation while Smart checks run asynchronously.
+- Publish bounded reconciled index snapshots, preserve navigation and selection, and allow explicit Smart cancellation.
+- Add opt-in per-route Smart diagnostics and Windows COW memory measurements for 1k/10k/100k fixtures.
+
+### Fixed
+- Remove the startup navigation lock caused by transferring the only index session to the Smart worker.
+
 ## [0.1.0-alpha.3] - Experimental build prepared, not published
 
 ### Added

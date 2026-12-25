@@ -27,10 +27,15 @@ pub struct ResultData {
     pub operation_cancelled: bool,
     pub smart_stats: Option<retrotree::filesystem::cache::SmartRefreshStats>,
 }
+pub struct IndexSnapshot {
+    pub index: Arc<retrotree::filesystem::index::Index>,
+    pub path: PathBuf,
+}
 pub struct Worker {
     cancel: Arc<AtomicBool>,
     pub progress: Arc<Mutex<ScanProgress>>,
     rx: mpsc::Receiver<ResultData>,
+    snapshot_rx: mpsc::Receiver<IndexSnapshot>,
     join: Option<JoinHandle<()>>,
 }
 pub fn cache_dir(config: Option<PathBuf>) -> PathBuf {
@@ -47,18 +52,37 @@ pub fn cache_dir(config: Option<PathBuf>) -> PathBuf {
     })
 }
 impl Worker {
-    pub fn start(
+    pub fn start(job: Job, session: Option<Session>, dir: PathBuf, roots: Vec<PathBuf>) -> Self {
+        Self::start_inner(job, session, dir, roots, std::time::Duration::ZERO)
+    }
+
+    #[cfg(test)]
+    pub fn start_delayed_smart(
+        session: Session,
+        dir: PathBuf,
+        roots: Vec<PathBuf>,
+        delay: std::time::Duration,
+    ) -> Self {
+        Self::start_inner(Job::SmartRefresh, Some(session), dir, roots, delay)
+    }
+
+    fn start_inner(
         job: Job,
         mut session: Option<Session>,
         dir: PathBuf,
         mut roots: Vec<PathBuf>,
+        start_delay: std::time::Duration,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(ScanProgress::default()));
         let c = Arc::clone(&cancel);
         let p = Arc::clone(&progress);
         let (tx, rx) = mpsc::channel();
+        let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
         let join = thread::spawn(move || {
+            if !start_delay.is_zero() {
+                thread::sleep(start_delay);
+            }
             let old_root = session
                 .as_ref()
                 .filter(|s| s.is_persistent())
@@ -83,11 +107,19 @@ impl Worker {
                             .update(&path, recursive, &c, &p)?;
                     }
                     Job::SmartRefresh => {
+                        let mut last_publish = std::time::Instant::now();
+                        let mut publish = |index, path, _reason| {
+                            if last_publish.elapsed() < std::time::Duration::from_millis(100) {
+                                return;
+                            }
+                            last_publish = std::time::Instant::now();
+                            let _ = snapshot_tx.try_send(IndexSnapshot { index, path });
+                        };
                         smart_stats = Some(
                             session
                                 .as_mut()
                                 .ok_or_else(|| std::io::Error::other("sin índice"))?
-                                .smart_refresh(&c, &p)?,
+                                .smart_refresh_with_snapshot(&c, &p, &mut publish)?,
                         );
                     }
                     Job::Delete(targets) => {
@@ -234,6 +266,7 @@ impl Worker {
             cancel,
             progress,
             rx,
+            snapshot_rx,
             join: Some(join),
         }
     }
@@ -260,6 +293,13 @@ impl Worker {
                 smart_stats: None,
             }),
         }
+    }
+    pub fn poll_snapshot(&mut self) -> Option<IndexSnapshot> {
+        let mut latest = None;
+        while let Ok(snapshot) = self.snapshot_rx.try_recv() {
+            latest = Some(snapshot);
+        }
+        latest
     }
 }
 impl Drop for Worker {

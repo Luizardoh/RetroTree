@@ -16,7 +16,7 @@
 | Gráficos / entrada | SDL2 mediante crate sdl2 |
 | Fuentes | fontdue 0.9.3 y DejaVu Sans redistribuible, con caché de 512 texturas |
 | Sistema de archivos | std::fs en Windows; rustix 1.1.6 en Linux para descriptores y apertura restringida |
-| Concurrencia | std::thread, cancelación atómica, progreso compartido y canal de resultado |
+| Concurrencia | std::thread, cancelación atómica, progreso compartido, snapshots Arc<Index> y canal acotado |
 | Serialización | Formato binario propio para caché. JSON para configuración sigue pendiente |
 | Notificaciones | Evaluación futura de notify, acotada a carpetas activas |
 | Linux nativo | libc o envoltorios seguros para statvfs, montaje y operaciones relativas a directorios |
@@ -48,6 +48,10 @@ App state / controlador
 SDL se mantiene en su hilo principal. Los workers realizan I/O bloqueante fuera de él; no implica Tokio. La eliminación secuencial entrega progreso incremental y errores por elemento, acepta cancelación cooperativa y reconcilia los directorios padre aun con resultados parciales. La reconciliación usa la actualización incremental y persiste el diario existente, sin recorrer el volumen completo. El menú «Actualizar directorio» reutiliza el escáner recursivo con cancelación. Las mutaciones del índice se centralizan; snapshots consistentes para el render.
 
 La verificación Smart de inicio carga y presenta primero el snapshot persistido. En segundo plano enumera la raíz autorizada y compara los listados inmediatos normalizados con el índice. Solo actualiza directorios con diferencias observadas, reconcilia además las ramas cacheadas conocidas como incompletas aunque el listado inmediato coincida, y recorre recursivamente ramas nuevas. Un directorio existente con metadatos de entrada alterados se reconcilia superficialmente. Esta estrategia no detecta cambios profundos que no alteren metadatos observados en el nivel padre cuando la rama cacheada figura completa; no equivale a una auditoría completa. Las operaciones superficiales y recursivas explícitas comparten el worker y la persistencia incremental.
+
+La UI conserva un `Arc<Index>` de solo lectura mientras el worker único mantiene la sesión escribible. El índice es inmutable mientras ambas partes comparten el `Arc`; la primera mutación concurrente usa copy-on-write, después el worker vuelve a tener una referencia exclusiva y acumula cambios hasta publicar otra snapshot. Las publicaciones se limitan a una cola de capacidad uno y se agrupan con un intervalo mínimo de 100 ms. No se mantienen locks durante I/O. La memoria estimada de una copia COW es 0,39 MiB para 1.000 entradas, 3,33 MiB para 10.000 y 28,58 MiB para 100.000, basada en las capacidades de nodos y nombres. Véase `benchmarks/phase52-memory-windows.csv`. La medición Windows completa el pico de proceso de los escenarios de UI, por lo que no atribuye ese pico únicamente a COW.
+
+La navegación de solo lectura, cambio de vista, selección, apertura y retroceso se mantienen habilitados durante Smart. Las acciones que mutan o eliminan el índice quedan serializadas y la eliminación se deshabilita con un motivo visible. B vuelve atrás sin cancelar Smart. El menú principal ofrece cancelar la verificación. Cada directorio reconciliado se aplica de forma incremental y conserva ubicación/selección por rutas. Al cancelar, el worker conserva las reconciliaciones ya persistidas. `RETROTREE_SMART_TRACE=1` habilita registros locales por ruta, motivo y duración; no se escribe un log persistente por defecto.
 
 La digitalización del D-Pad y del stick izquierdo se centraliza en `controller::NavigationEdges`, compartida por RetroTree y Manager. Usa activación de 50 %, liberación de 30 %, eje dominante, deduplicación de fuentes por dirección y repetición inicial de 350 ms seguida de 120 ms. El stick derecho no participa.
 

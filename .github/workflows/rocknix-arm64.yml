@@ -91,7 +91,7 @@ jobs:
           analyzer_version=$(cargo read-manifest --manifest-path Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
           manager_version=$(cargo read-manifest --manifest-path manager/Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
           package="retrotree-v${analyzer_version}-rocknix-arm64.tar.gz"
-          test "$analyzer_version" = "0.1.0-alpha.3"
+          test "$analyzer_version" = "0.1.0-alpha.4"
           test "$manager_version" = "0.1.0-alpha.1"
           test -f "target/manager-distribution/${package}"
           test -f "target/manager-distribution/${package}.sha256"
@@ -101,7 +101,7 @@ jobs:
           unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "packages/${package}.sha256" >/dev/null
           unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "retrotree-manager/CHANGELOG.md" >/dev/null
           unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "retrotree-manager/RetroTree-CHANGELOG.md" >/dev/null
-          tar -xOzf "target/manager-distribution/${package}" manifest.json | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.1.0-alpha.3"'
+          tar -xOzf "target/manager-distribution/${package}" manifest.json | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.1.0-alpha.4"'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, Node 24
         with:
           name: retrotree-rocknix-arm64-experimental

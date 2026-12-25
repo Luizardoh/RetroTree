@@ -148,9 +148,9 @@ Evaluar un grupo virtual denominado «Elementos vacíos (N)» que permita accede
 - **Componente** Analizador
 - **Tipo** Usabilidad / concurrencia de interfaz
 - **Prioridad** Alta
-- **Estado** Pendiente
+- **Estado** Corregido en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.3
-- **Versión de resolución** Pendiente
+- **Versión de resolución** 0.1.0-alpha.4
 
 #### Comportamiento observado
 

@@ -28,7 +28,7 @@ pub struct Node {
     pub verified_at: Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Index {
     pub(crate) nodes: Vec<Node>,
     free: Vec<NodeId>,

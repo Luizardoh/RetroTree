@@ -12,7 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -104,7 +104,7 @@ pub enum Origin {
 
 pub struct Session {
     pub scope: Scope,
-    pub index: Index,
+    pub index: Arc<Index>,
     pub origin: Origin,
     pub last_full: Option<u64>,
     pub last_verified: Option<u64>,
@@ -133,6 +133,25 @@ pub struct SmartRefreshStats {
     pub written_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartCheckReason {
+    SurfaceCheck,
+    ObservableChange,
+    NewDirectory,
+    IncompleteRecovery,
+}
+
+impl SmartCheckReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SurfaceCheck => "comprobación superficial",
+            Self::ObservableChange => "cambio observable",
+            Self::NewDirectory => "directorio nuevo",
+            Self::IncompleteRecovery => "recuperación de rama incompleta",
+        }
+    }
+}
+
 impl Session {
     /// Reconcile the authorized root and only descend into directories whose
     /// observed identity or modification time changed. New directories are
@@ -142,10 +161,38 @@ impl Session {
         cancel: &AtomicBool,
         progress: &Mutex<ScanProgress>,
     ) -> io::Result<SmartRefreshStats> {
+        self.smart_refresh_with_snapshot(cancel, progress, &mut |_, _, _| {})
+    }
+
+    pub fn smart_refresh_with_snapshot(
+        &mut self,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+        publish: &mut dyn FnMut(Arc<Index>, PathBuf, SmartCheckReason),
+    ) -> io::Result<SmartRefreshStats> {
         let mut stats = SmartRefreshStats::default();
         let mut pending = vec![(PathBuf::new(), false)];
         let mut visited = std::collections::HashSet::new();
         while let Some((path, recursive_new)) = pending.pop() {
+            let check_started = Instant::now();
+            let initial_reason = if recursive_new {
+                SmartCheckReason::NewDirectory
+            } else if self
+                .index
+                .find(&path)
+                .is_some_and(|id| !self.index.nodes()[id as usize].complete)
+            {
+                SmartCheckReason::IncompleteRecovery
+            } else {
+                SmartCheckReason::SurfaceCheck
+            };
+            {
+                let mut current = progress.lock().unwrap_or_else(|e| e.into_inner());
+                current.current_directory = path.clone();
+                current.current_reason = initial_reason.label().into();
+                current.entries = stats.entries_checked;
+                current.directories = stats.directories_checked;
+            }
             if cancel.load(Ordering::Acquire) {
                 return Err(cancelled());
             }
@@ -155,15 +202,28 @@ impl Session {
             if recursive_new {
                 let before = self.written_bytes;
                 self.update(&path, true, cancel, progress)?;
+                publish(
+                    Arc::clone(&self.index),
+                    path.clone(),
+                    SmartCheckReason::NewDirectory,
+                );
                 stats.entries_checked = stats.entries_checked.saturating_add(self.consulted);
                 let scanned = progress.lock().unwrap_or_else(|e| e.into_inner());
                 stats.directories_checked = stats
                     .directories_checked
                     .saturating_add(scanned.directories);
+                drop(scanned);
                 stats.written_bytes = stats
                     .written_bytes
                     .saturating_add(self.written_bytes.saturating_sub(before));
                 stats.directories_changed += 1;
+                self.publish_smart_progress(
+                    progress,
+                    &stats,
+                    &path,
+                    SmartCheckReason::NewDirectory,
+                );
+                smart_trace(&path, SmartCheckReason::NewDirectory, check_started);
                 continue;
             }
             let was_incomplete = self
@@ -196,10 +256,22 @@ impl Session {
                 if was_incomplete {
                     let before = self.written_bytes;
                     self.update(&path, false, cancel, progress)?;
+                    publish(
+                        Arc::clone(&self.index),
+                        path.clone(),
+                        SmartCheckReason::IncompleteRecovery,
+                    );
                     stats.written_bytes = stats
                         .written_bytes
                         .saturating_add(self.written_bytes.saturating_sub(before));
                     stats.directories_changed = stats.directories_changed.saturating_add(1);
+                    self.publish_smart_progress(
+                        progress,
+                        &stats,
+                        &path,
+                        SmartCheckReason::IncompleteRecovery,
+                    );
+                    smart_trace(&path, SmartCheckReason::IncompleteRecovery, check_started);
                     for entry in &current {
                         if entry.kind == storage::EntryKind::Directory {
                             let child = path.join(&entry.name);
@@ -212,9 +284,21 @@ impl Session {
                             }
                         }
                     }
+                } else {
+                    self.publish_smart_progress(
+                        progress,
+                        &stats,
+                        &path,
+                        SmartCheckReason::SurfaceCheck,
+                    );
+                    smart_trace(&path, SmartCheckReason::SurfaceCheck, check_started);
                 }
                 continue;
             }
+            progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current_reason = SmartCheckReason::ObservableChange.label().into();
             let old_by_name: HashMap<_, _> = old.iter().map(|entry| (&entry.name, entry)).collect();
             let mut changed_dirs = Vec::new();
             let mut new_dirs = Vec::new();
@@ -239,10 +323,22 @@ impl Session {
             }
             let before = self.written_bytes;
             self.update(&path, false, cancel, progress)?;
+            publish(
+                Arc::clone(&self.index),
+                path.clone(),
+                SmartCheckReason::ObservableChange,
+            );
             stats.written_bytes = stats
                 .written_bytes
                 .saturating_add(self.written_bytes.saturating_sub(before));
             stats.directories_changed = stats.directories_changed.saturating_add(1);
+            self.publish_smart_progress(
+                progress,
+                &stats,
+                &path,
+                SmartCheckReason::ObservableChange,
+            );
+            smart_trace(&path, SmartCheckReason::ObservableChange, check_started);
             for entry in &current {
                 if entry.kind == storage::EntryKind::Directory {
                     let child = path.join(&entry.name);
@@ -263,6 +359,20 @@ impl Session {
             }
         }
         Ok(stats)
+    }
+
+    fn publish_smart_progress(
+        &self,
+        progress: &Mutex<ScanProgress>,
+        stats: &SmartRefreshStats,
+        path: &Path,
+        reason: SmartCheckReason,
+    ) {
+        let mut current = progress.lock().unwrap_or_else(|e| e.into_inner());
+        current.current_directory = path.to_owned();
+        current.current_reason = reason.label().into();
+        current.entries = stats.entries_checked;
+        current.directories = stats.directories_checked;
     }
 
     /// Replace the base and journal using the existing index. No filesystem scan.
@@ -310,7 +420,7 @@ impl Session {
                 "branch no longer exists",
             ));
         }
-        self.index.invalidate(path);
+        Arc::make_mut(&mut self.index).invalidate(path);
         if !self.is_persistent() {
             return Ok(());
         }
@@ -330,6 +440,17 @@ impl Session {
         self.records += 1;
         self.last_verified = Some(at);
         Ok(())
+    }
+}
+
+fn smart_trace(path: &Path, reason: SmartCheckReason, started: Instant) {
+    if std::env::var_os("RETROTREE_SMART_TRACE").is_some() {
+        eprintln!(
+            "RETROTREE_SMART_TRACE path={} reason={} duration_ms={}",
+            path.display(),
+            reason.label(),
+            started.elapsed().as_millis()
+        );
     }
 }
 
@@ -475,7 +596,7 @@ pub fn open(
         let save_ms = save_start.elapsed().as_millis();
         return Ok(Session {
             scope,
-            index,
+            index: Arc::new(index),
             origin: Origin::Scan,
             last_full: full,
             last_verified: full,
@@ -651,7 +772,7 @@ pub fn open(
     };
     Ok(Session {
         scope,
-        index,
+        index: Arc::new(index),
         origin: Origin::Cache,
         last_full: full,
         last_verified: verified,
@@ -721,7 +842,7 @@ fn scan_without_cache(
             logical_root: root.to_owned(),
             real_root,
         },
-        index,
+        index: Arc::new(index),
         origin: Origin::Scan,
         last_full: full,
         last_verified: full,
@@ -779,7 +900,7 @@ impl Session {
         let result = self.update_inner(path, recursive, cancel, progress);
         if result.is_err() {
             self.poisoned = true;
-            self.index.invalidate(Path::new(""));
+            Arc::make_mut(&mut self.index).invalidate(Path::new(""));
         }
         result
     }
@@ -882,11 +1003,9 @@ impl Session {
         // Validate on the live index before appending. Any write failure invalidates
         // the session, which the caller must discard.
         let changes = if let Some(tree) = tree {
-            self.index
-                .replace_branch(path, &tree, at, codec::MAX_NODES)?
+            Arc::make_mut(&mut self.index).replace_branch(path, &tree, at, codec::MAX_NODES)?
         } else {
-            self.index
-                .refresh_listing(path, &entries, at, codec::MAX_NODES)?
+            Arc::make_mut(&mut self.index).refresh_listing(path, &entries, at, codec::MAX_NODES)?
         };
         self.changes = changes;
         self.consulted = consulted;
@@ -985,14 +1104,27 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let progress = Mutex::new(ScanProgress::default());
         let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        let cached_view = Arc::clone(&session.index);
         std::thread::sleep(std::time::Duration::from_millis(5));
         fs::write(root.join("empty/new.rom"), b"new bytes").unwrap();
-        let stats = session.smart_refresh(&cancel, &progress).unwrap();
+        let mut snapshots = Vec::new();
+        let stats = session
+            .smart_refresh_with_snapshot(&cancel, &progress, &mut |index, path, _reason| {
+                snapshots.push((index, path));
+            })
+            .unwrap();
         assert_eq!(stats.directories_checked, 2);
         assert_eq!(stats.entries_checked, 3);
         assert!(stats.written_bytes > 0);
         assert_eq!(session.index.nodes()[0].logical, 12);
         assert!(session.index.find(Path::new("empty/new.rom")).is_some());
+        assert!(cached_view.find(Path::new("empty/new.rom")).is_none());
+        assert!(!snapshots.is_empty());
+        assert!(
+            snapshots
+                .iter()
+                .any(|(index, _)| { index.find(Path::new("empty/new.rom")).is_some() })
+        );
         drop(session);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1022,6 +1154,52 @@ mod tests {
         assert_eq!(stats.written_bytes, 0);
         assert_eq!(old_size, new_size);
         drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_cancellation_keeps_already_reconciled_cache_results() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-cancel-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        fs::create_dir_all(root.join("new/nested")).unwrap();
+        fs::write(root.join("new/nested/game.rom"), b"fixture").unwrap();
+        fs::create_dir_all(root.join("another/nested")).unwrap();
+        fs::write(root.join("another/nested/other.rom"), b"fixture").unwrap();
+        let result =
+            session.smart_refresh_with_snapshot(&cancel, &progress, &mut |_, _, reason| {
+                if reason == SmartCheckReason::NewDirectory {
+                    cancel.store(true, Ordering::Release);
+                }
+            });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        drop(session);
+        let reopened = open(
+            &root,
+            &cache_path,
+            false,
+            &AtomicBool::new(false),
+            &progress,
+        )
+        .unwrap();
+        assert!(
+            reopened
+                .index
+                .find(Path::new("new/nested/game.rom"))
+                .is_some()
+        );
+        drop(reopened);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1105,7 +1283,7 @@ mod tests {
                 let mut reader = adapter.open_directory(parent).unwrap();
                 while let Some(entry) = reader.next_entry().unwrap() {
                     if entry.name == name {
-                        session.index.nodes[id].modified_ns = entry.modified_ns;
+                        Arc::make_mut(&mut session.index).nodes[id].modified_ns = entry.modified_ns;
                         break;
                     }
                 }

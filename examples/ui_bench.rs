@@ -59,6 +59,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let (baseline, _) = memory();
     let index = &session.index;
+    let index_memory = index.memory_usage();
+    let estimated_index_bytes = index_memory
+        .node_capacity_bytes
+        .saturating_add(index_memory.name_capacity_bytes);
+    // Arc snapshots share the cached index. A writer clones it once on the first
+    // COW mutation while the UI retains the previous generation.
+    let cow_copy_bytes = estimated_index_bytes;
     let ids = treemap::children(index, 0);
     let bounds = Rect {
         x: 0,
@@ -134,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let flat_expand_ms = ms(start);
     let (after, peak_after) = memory();
     println!(
-        "{{\"flat_ms\":{flat_ms:.4},\"flat_expand_ms\":{flat_expand_ms:.4},\"flat_blocks\":{},\"flat_expanded_blocks\":{},\"initial_ms\":{initial:.4},\"depth_ms\":{depth:.4},\"navigation_ms\":{nav:.6},\"browse_ms\":{browse:.6},\"expand_ms\":{expand:.4},\"blocks\":{},\"depth_blocks\":{},\"expanded_blocks\":{},\"baseline_bytes\":{baseline},\"resident_bytes\":{resident},\"after_bytes\":{after},\"peak_bytes\":{},\"peak_after_bytes\":{peak_after}}}",
+        "{{\"flat_ms\":{flat_ms:.4},\"flat_expand_ms\":{flat_expand_ms:.4},\"flat_blocks\":{},\"flat_expanded_blocks\":{},\"initial_ms\":{initial:.4},\"depth_ms\":{depth:.4},\"navigation_ms\":{nav:.6},\"browse_ms\":{browse:.6},\"expand_ms\":{expand:.4},\"blocks\":{},\"depth_blocks\":{},\"expanded_blocks\":{},\"index_bytes_estimate\":{estimated_index_bytes},\"cow_copy_bytes_estimate\":{cow_copy_bytes},\"baseline_bytes\":{baseline},\"resident_bytes\":{resident},\"after_bytes\":{after},\"peak_bytes\":{},\"peak_after_bytes\":{peak_after}}}",
         flat_blocks.len(),
         flat_expanded.len(),
         blocks.len(),

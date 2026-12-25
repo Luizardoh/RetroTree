@@ -222,6 +222,7 @@ struct App {
     roots: Vec<PathBuf>,
     capacity: Option<(u64, u64)>,
     session: Option<Session>,
+    view_index: Option<std::sync::Arc<retrotree::filesystem::index::Index>>,
     worker: Option<Worker>,
     startup_cache_check: bool,
     browser: Browser,
@@ -247,14 +248,31 @@ struct App {
     activity: &'static str,
     sort_name: bool,
     marked_bytes: u128,
+    smart_path: Option<PathBuf>,
 }
 impl App {
+    fn index_snapshot(&self) -> Option<std::sync::Arc<retrotree::filesystem::index::Index>> {
+        self.session
+            .as_ref()
+            .map(|session| std::sync::Arc::clone(&session.index))
+            .or_else(|| self.view_index.as_ref().map(std::sync::Arc::clone))
+    }
+
+    fn smart_running(&self) -> bool {
+        self.worker.is_some() && self.activity == "Verificando cambios detectables…"
+    }
+
+    fn can_navigate_index(&self) -> bool {
+        self.session.is_some() || self.smart_running()
+    }
+
     fn new(root: Option<PathBuf>, dir: Option<PathBuf>, w: u32, h: u32) -> Self {
         let mut app = Self {
             root: root.clone(),
             dir: worker::cache_dir(dir),
             roots: Vec::new(),
             session: None,
+            view_index: None,
             worker: None,
             startup_cache_check: false,
             capacity: None,
@@ -281,6 +299,7 @@ impl App {
             activity: "",
             sort_name: false,
             marked_bytes: 0,
+            smart_path: None,
         };
         if let Some(root) = root {
             app.start(Job::Open(root, false));
@@ -292,6 +311,10 @@ impl App {
     }
     fn start(&mut self, job: Job) {
         if self.worker.is_some() {
+            self.notice = Some(
+                "La operación solicitada espera a que termine o se cancele la verificación Smart"
+                    .into(),
+            );
             return;
         }
         self.activity = match &job {
@@ -322,6 +345,9 @@ impl App {
         };
         self.notice = None;
         self.started = Instant::now();
+        if let Some(session) = &self.session {
+            self.view_index = Some(std::sync::Arc::clone(&session.index));
+        }
         self.worker = Some(Worker::start(
             job,
             self.session.take(),
@@ -340,11 +366,41 @@ impl App {
         }
     }
     fn poll(&mut self) {
+        if let Some(snapshot) = self.worker.as_mut().and_then(Worker::poll_snapshot) {
+            let saved = self
+                .index_snapshot()
+                .map(|old| self.browser.checkpoint(&old, None));
+            self.smart_path = Some(snapshot.path.clone());
+            self.view_index = Some(snapshot.index);
+            if let Some(index) = self.index_snapshot() {
+                if let Some(saved) = saved {
+                    self.browser.restore(&index, saved);
+                } else {
+                    self.browser.reconcile(&index);
+                }
+                self.marked_bytes = self.browser.marked_total(&index);
+            }
+            self.generation = self.generation.wrapping_add(1);
+            self.map_key = None;
+            self.dirty = true;
+        }
         let result = self.worker.as_mut().and_then(Worker::poll);
         if let Some(result) = result {
+            let smart_checkpoint = self
+                .smart_running()
+                .then(|| {
+                    self.index_snapshot()
+                        .map(|old| self.browser.checkpoint(&old, None))
+                })
+                .flatten();
             let check_cache = std::mem::take(&mut self.startup_cache_check);
             self.worker = None;
             self.session = result.session;
+            self.view_index = self
+                .session
+                .as_ref()
+                .map(|s| std::sync::Arc::clone(&s.index));
+            self.smart_path = None;
             self.roots = result.roots;
             self.capacity = result.capacity;
             self.notice = if result.cancelled {
@@ -403,7 +459,7 @@ impl App {
                     self.message = "Métrica física no disponible · usando lógico".into();
                 }
                 self.root = Some(s.scope.logical_root.clone());
-                if let Some(saved) = self.checkpoint.take() {
+                if let Some(saved) = smart_checkpoint.or_else(|| self.checkpoint.take()) {
                     self.browser.restore(&s.index, saved);
                 } else {
                     self.browser.reconcile(&s.index);
@@ -435,10 +491,10 @@ impl App {
             return;
         }
         let f = frame(self.width, self.height);
-        let Some(s) = &self.session else {
+        let Some(index) = self.index_snapshot() else {
             return;
         };
-        let index = &s.index;
+        let index = index.as_ref();
         let mut scene = Scene::default();
         let group_hash = {
             use std::hash::{Hash, Hasher};
@@ -554,14 +610,18 @@ impl App {
         self.refresh_details();
     }
     fn refresh_details(&mut self) {
-        let Some(s) = &self.session else {
+        let Some(index) = self.index_snapshot() else {
             return;
         };
-        let index = &s.index;
+        let index = index.as_ref();
         self.scene.details = match &self.browser.focus {
             Some(Target::Node(id)) if (*id as usize) < index.nodes().len() => {
                 let n = &index.nodes()[*id as usize];
-                let path = s.scope.logical_root.join(index.relative_path(*id));
+                let path = self
+                    .root
+                    .as_ref()
+                    .map(|root| root.join(index.relative_path(*id)))
+                    .unwrap_or_default();
                 let total = self.scene.scope_total;
                 let percent = if total == 0 {
                     0.0
@@ -629,7 +689,7 @@ impl App {
         self.dirty = true;
     }
     fn open(&mut self) {
-        if self.worker.is_some() {
+        if self.worker.is_some() && !self.smart_running() {
             return;
         }
         if self.browser.tab == Tab::Units {
@@ -647,13 +707,17 @@ impl App {
             }
             return;
         }
-        let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone()) else {
+        let (Some(index), Some(target)) = (self.index_snapshot(), self.browser.focus.clone())
+        else {
             return;
         };
-        if self.browser.enter(&s.index, target.clone()) {
+        if self.browser.enter(&index, target.clone()) {
             self.row = 0;
             self.dirty = true;
-            if self.mode == Mode::Smart && self.browser.location.groups.is_empty() {
+            if self.mode == Mode::Smart
+                && !self.smart_running()
+                && self.browser.location.groups.is_empty()
+            {
                 self.rebuild_scene();
                 if self.browser.tab == Tab::List {
                     self.refresh_rows(frame(self.width, self.height));
@@ -669,21 +733,24 @@ impl App {
         self.modal = Some(Modal::Info(self.scene.details.clone(), 0));
     }
     fn mark(&mut self) {
-        if let (Some(s), Some(target)) = (&self.session, self.browser.focus.clone()) {
-            self.browser.mark(&s.index, &target);
+        if !self.can_navigate_index() {
+            return;
+        }
+        if let (Some(index), Some(target)) = (self.index_snapshot(), self.browser.focus.clone()) {
+            self.browser.mark(&index, &target);
             self.sync_marks();
         }
     }
     fn sync_marks(&mut self) {
-        if let Some(s) = &self.session {
-            self.marked_bytes = self.browser.marked_total(&s.index);
+        if let Some(index) = self.index_snapshot() {
+            self.marked_bytes = self.browser.marked_total(&index);
             for v in &mut self.scene.blocks {
                 if let Target::Node(id) = v.block.target {
-                    v.marked = self.browser.marks.contains(&s.index.relative_path(id));
+                    v.marked = self.browser.marks.contains(&index.relative_path(id));
                 }
             }
             for row in &mut self.scene.rows {
-                row.marked = self.browser.marks.contains(&s.index.relative_path(row.id));
+                row.marked = self.browser.marks.contains(&index.relative_path(row.id));
             }
             self.refresh_details();
         }
@@ -697,16 +764,14 @@ impl App {
     }
     fn context(&mut self) {
         let mut items = Vec::new();
-        if let Some(session) = &self.session
+        if self.can_navigate_index()
+            && let Some(index) = self.index_snapshot()
             && let Some(target) = &self.browser.focus
         {
             items.push(("Información".into(), Command::Info));
             match target {
                 Target::Node(id) => {
-                    let selected = self
-                        .browser
-                        .marks
-                        .contains(&session.index.relative_path(*id));
+                    let selected = self.browser.marks.contains(&index.relative_path(*id));
                     items.push((
                         if selected {
                             "Deseleccionar"
@@ -716,12 +781,14 @@ impl App {
                         .into(),
                         Command::Mark,
                     ));
-                    if session.index.nodes()[*id as usize].kind == EntryKind::Directory {
+                    if index.nodes()[*id as usize].kind == EntryKind::Directory {
                         items.push(("Abrir".into(), Command::Open));
                         items.push(("Actualizar superficialmente".into(), Command::Verify(false)));
                         items.push(("Reescanear directorio".into(), Command::Verify(true)));
                     }
-                    if retrotree::storage::supports_safe_deletion() {
+                    if self.smart_running() {
+                        items.push(("Eliminar deshabilitado durante Smart".into(), Command::Info));
+                    } else if retrotree::storage::supports_safe_deletion() {
                         items.push(("Eliminar este elemento…".into(), Command::DeleteFocused));
                     }
                 }
@@ -732,7 +799,12 @@ impl App {
             items.push(("Ordenar por nombre/tamaño".into(), Command::Sort));
         }
         if !self.browser.marks.is_empty() {
-            if retrotree::storage::supports_safe_deletion() {
+            if self.smart_running() {
+                items.push((
+                    "Eliminación colectiva deshabilitada durante Smart".into(),
+                    Command::Info,
+                ));
+            } else if retrotree::storage::supports_safe_deletion() {
                 items.push((
                     format!(
                         "Eliminar {} elementos seleccionados…",
@@ -754,12 +826,24 @@ impl App {
                 Some("La eliminación segura no está disponible en esta plataforma".into());
             return;
         }
-        let Some(session) = &self.session else { return };
+        let Some(index) = self.index_snapshot() else {
+            return;
+        };
+        if self.worker.is_some() && !self.smart_running() {
+            self.notice = Some("Espere a que termine la operación actual".into());
+            return;
+        }
+        let index = index.as_ref();
+        if self.smart_running() {
+            self.notice =
+                Some("Espere a que finalice la verificación Smart antes de eliminar".into());
+            return;
+        }
         let paths = if selected {
             retrotree::browser::normalize_selected_paths(self.browser.marks.iter().cloned())
         } else {
             match &self.browser.focus {
-                Some(Target::Node(id)) => vec![session.index.relative_path(*id)],
+                Some(Target::Node(id)) => vec![index.relative_path(*id)],
                 _ => Vec::new(),
             }
         };
@@ -774,8 +858,8 @@ impl App {
         let targets: Vec<_> = paths
             .iter()
             .filter_map(|path| {
-                let id = session.index.find(path)?;
-                let entry = session.index.observed_entry(path)?;
+                let id = index.find(path)?;
+                let entry = index.observed_entry(path)?;
                 matches!(entry.kind, EntryKind::File | EntryKind::Directory)
                     .then(|| DeleteTarget {
                         path: path.clone(),
@@ -806,15 +890,15 @@ impl App {
             "La eliminación es permanente. No hay papelera.".into(),
         ];
         for (id, target) in &targets {
-            let node = &session.index.nodes()[*id as usize];
-            count = count.saturating_add(session.index.subtree_entries(*id));
+            let node = &index.nodes()[*id as usize];
+            count = count.saturating_add(index.subtree_entries(*id));
             logical = logical.saturating_add(u128::from(node.logical));
             allocated =
                 allocated.and_then(|sum| node.allocated.map(|n| sum.saturating_add(u128::from(n))));
             lines.push(
-                session
-                    .scope
-                    .logical_root
+                self.root
+                    .as_deref()
+                    .unwrap_or_else(|| std::path::Path::new(""))
                     .join(&target.path)
                     .display()
                     .to_string(),
@@ -852,7 +936,15 @@ impl App {
             ("Cargar caché".into(), Command::Reload),
             ("Escaneo completo".into(), Command::Rebuild),
             ("Compactar caché".into(), Command::Compact),
-            ("Cancelar operación".into(), Command::Cancel),
+            (
+                if self.smart_running() {
+                    "Cancelar verificación Smart"
+                } else {
+                    "Cancelar operación"
+                }
+                .into(),
+                Command::Cancel,
+            ),
         ];
         if !self.browser.marks.is_empty() {
             items.push((
@@ -1033,7 +1125,7 @@ impl App {
         }
         // SDL may deliver several actions before the next frame is drawn.
         // Resolve navigation against the latest location and depth for each one.
-        if self.dirty && self.session.is_some() {
+        if self.dirty && self.can_navigate_index() {
             self.rebuild_scene();
             if self.browser.tab == Tab::List {
                 self.refresh_rows(frame(self.width, self.height));
@@ -1044,7 +1136,15 @@ impl App {
             Action::Y => self.context(),
             Action::A => self.open(),
             Action::B => {
-                if let Some(w) = &self.worker {
+                if self.smart_running() {
+                    if self.browser.tab == Tab::Units {
+                        self.browser.tab = Tab::Map;
+                    } else if !self.browser.back() {
+                        self.menu();
+                    }
+                    self.row = 0;
+                    self.dirty = true;
+                } else if let Some(w) = &self.worker {
                     w.cancel();
                     self.message = if self.activity == "Eliminando…" {
                         "Cancelando; lo eliminado no se recupera".into()
@@ -1062,7 +1162,8 @@ impl App {
                         if self.mode == Mode::Smart
                             && was_real
                             && self.browser.location.groups.is_empty()
-                            && self.session.is_some()
+                            && !self.smart_running()
+                            && self.can_navigate_index()
                         {
                             self.rebuild_scene();
                             if self.browser.tab == Tab::List {
@@ -1097,7 +1198,7 @@ impl App {
                             (self.unit + 1).min(self.roots.len() - 1)
                         };
                     }
-                } else if self.session.is_some() && self.browser.tab == Tab::List {
+                } else if self.can_navigate_index() && self.browser.tab == Tab::List {
                     if !self.list.is_empty() {
                         self.row = if matches!(a, Action::Up | Action::Left) {
                             self.row.saturating_sub(1)
@@ -1107,7 +1208,7 @@ impl App {
                         self.browser.focus = Some(Target::Node(self.list[self.row]));
                         self.refresh_details();
                     }
-                } else if self.session.is_some() {
+                } else if self.can_navigate_index() {
                     let blocks = &self.scene.blocks;
                     let current = blocks
                         .iter()
@@ -1145,9 +1246,10 @@ impl App {
 
 impl App {
     fn refresh_rows(&mut self, f: Frame) {
-        let Some(s) = &self.session else {
+        let Some(index) = self.index_snapshot() else {
             return;
         };
+        let index = index.as_ref();
         let row_h = u32::from(f.font) + 8;
         let visible = (f.map.h / row_h).max(1) as usize;
         let start = self
@@ -1160,13 +1262,13 @@ impl App {
             .skip(start)
             .take(visible)
             .map(|&id| {
-                let n = &s.index.nodes()[id as usize];
+                let n = &index.nodes()[id as usize];
                 Row {
                     id,
                     label: n.name.to_string_lossy().into_owned(),
                     kind: n.kind,
-                    size: self.metrics.weight(&s.index, id),
-                    marked: self.browser.marks.contains(&s.index.relative_path(id)),
+                    size: self.metrics.weight(index, id),
+                    marked: self.browser.marks.contains(&index.relative_path(id)),
                 }
             })
             .collect();
@@ -1296,7 +1398,39 @@ impl App {
                 .find(&self.browser.location.path)
                 .map(|id| session.index.nodes()[id as usize].complete)
         });
-        let status_line = if self.width < 500 {
+        let status_line = if self.smart_running() {
+            let (route, reason, dirs, entries) = self.worker.as_ref().map_or_else(
+                || {
+                    (
+                        "directorio actual".to_owned(),
+                        "comprobación superficial".to_owned(),
+                        0,
+                        0,
+                    )
+                },
+                |worker| {
+                    let progress = worker.progress.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        progress.current_directory.display().to_string(),
+                        progress.current_reason.clone(),
+                        progress.directories,
+                        progress.entries,
+                    )
+                },
+            );
+            let route = if route.is_empty() {
+                self.smart_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "raíz".into())
+            } else {
+                route
+            };
+            format!(
+                "Smart · {} · {} · {} directorios acumulados / {} entradas acumuladas",
+                reason, route, dirs, entries
+            )
+        } else if self.width < 500 {
             format!(
                 "{status} · actual {}",
                 match current_complete {
@@ -2441,8 +2575,71 @@ fn raw_mapping() -> Vec<Option<Action>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
+    use std::fs;
     use std::path::Path;
+    #[test]
+    fn smart_worker_keeps_cached_navigation_available_and_reconciles_view() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("retrotree-ui-smart-{}-{nonce}", std::process::id()));
+        let root = dir.join("roms");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/old.rom"), b"old").unwrap();
+        let progress = std::sync::Mutex::default();
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &progress,
+        )
+        .unwrap();
+        fs::write(root.join("sub/new.rom"), b"new").unwrap();
+
+        let mut app = App::new(None, None, 640, 480);
+        app.root = Some(root.clone());
+        app.browser.tab = Tab::Map;
+        app.browser.focus = session.index.find(Path::new("sub")).map(Target::Node);
+        app.view_index = Some(std::sync::Arc::clone(&session.index));
+        app.worker = Some(Worker::start_delayed_smart(
+            session,
+            cache_dir,
+            vec![root.clone()],
+            Duration::from_millis(250),
+        ));
+        app.activity = "Verificando cambios detectables…";
+
+        let interaction_started = Instant::now();
+        app.open();
+        assert_eq!(app.browser.location.path, Path::new("sub"));
+        app.switch_tab(true);
+        assert_eq!(app.browser.tab, Tab::List);
+        app.action(Action::X);
+        assert_eq!(app.browser.marks.len(), 1);
+        app.action(Action::B);
+        assert!(app.browser.location.path.as_os_str().is_empty());
+        assert!(app.smart_running());
+        assert!(interaction_started.elapsed() < Duration::from_millis(100));
+
+        while app.worker.is_some() {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let index = app.index_snapshot().unwrap();
+        assert!(index.find(Path::new("sub/new.rom")).is_some());
+        assert_eq!(app.browser.marks.len(), 1);
+        app.rebuild_scene();
+        let focused = app.browser.focus.as_ref().and_then(|target| match target {
+            Target::Node(id) => Some(index.relative_path(*id)),
+            Target::Other(_) => None,
+        });
+        assert_eq!(focused.as_deref(), Some(Path::new("sub")));
+        let _ = fs::remove_dir_all(dir);
+    }
     #[test]
     fn trigger_edges_are_hysteretic_and_per_device() {
         let mut edges = TriggerEdges::default();

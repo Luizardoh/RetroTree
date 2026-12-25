@@ -35,6 +35,7 @@ pub struct ScanProgress {
     pub allocated_bytes_seen: Option<u64>,
     pub errors: u64,
     pub current_directory: PathBuf,
+    pub current_reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

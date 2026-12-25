@@ -187,7 +187,7 @@ impl CacheView {
                             && let (Some(s), Some(branch), Some(message)) =
                                 (&mut session, &failed_branch, &error)
                         {
-                            s.index.invalidate(branch);
+                            std::sync::Arc::make_mut(&mut s.index).invalidate(branch);
                             s.issues.push((branch.clone(), message.clone()));
                         }
                     } else if !had_session {
