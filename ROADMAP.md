@@ -20,12 +20,13 @@ Incluye selección múltiple global inmediata con X, alcance separado de accione
 
 La visualización de notas de cambio al actualizar queda como mejora futura de Manager para Releases online y paquetes locales. No forma parte de este incremento.
 
-Incidencias de fase 5.1 corregidas en Alpha 4, con validación física pendiente:
+Incidencias de fase 5.1 corregidas en código, con validación física pendiente:
 
 - RT-001 — atajo START + SELECT para salir.
 - RT-002 — organización del menú de modos de escaneo.
-- RT-003 — representación y acceso a elementos vacíos en el treemap.
+- RT-003 — regresión de agrupaciones vacías corregida en código; falta validar en XF40H.
 - RT-004 — corregida en fase 5.2. La validación física de navegación durante Smart permanece pendiente.
+- RT-005 — repetición de navegación actualiza las filas visibles; falta validar fluidez en XF40H.
 
 ### Fase 5.2 — Smart en segundo plano y navegación concurrente
 

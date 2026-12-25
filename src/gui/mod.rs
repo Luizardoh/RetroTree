@@ -667,7 +667,11 @@ impl App {
                             )
                         }
                         Target::Other(ids) => (
-                            format!("Otros ({})", ids.len()),
+                            if self.browser.location.empty_group {
+                                format!("Más vacíos ({})", ids.len())
+                            } else {
+                                format!("Otros ({})", ids.len())
+                            },
                             EntryKind::Special,
                             false,
                             false,
@@ -785,6 +789,11 @@ impl App {
                     path.display().to_string(),
                 ]
             }
+            Some(Target::Other(ids)) if self.browser.location.empty_group => vec![
+                format!("Acceso a elementos vacíos · {} elementos", ids.len()),
+                "Subgrupo del mismo directorio · sin proporción de tamaño".into(),
+                "A expandir · L1/R1 cambia de vista · B regresar".into(),
+            ],
             Some(Target::Other(ids)) => vec![
                 format!("Otros · {} elementos · agrupación virtual", ids.len()),
                 format_size(
@@ -799,8 +808,8 @@ impl App {
                     "Elementos vacíos · {} elementos · agrupación virtual",
                     ids.len()
                 ),
-                "No se asigna tamaño ni porcentaje a esta agrupación".into(),
-                "A abrir · B regresar".into(),
+                "Acceso no proporcional · tamaños reales intactos".into(),
+                "A entrar · L1/R1 cambia de vista · B regresar".into(),
             ],
             _ => vec!["Sin selección".into()],
         };
@@ -842,9 +851,6 @@ impl App {
             return;
         };
         if self.browser.enter(&index, target.clone()) {
-            if matches!(target, Target::Empty(_)) {
-                self.browser.tab = Tab::List;
-            }
             self.row = 0;
             self.dirty = true;
             if self.mode == Mode::Smart
@@ -1565,11 +1571,17 @@ impl App {
             .root
             .as_ref()
             .map(|p| {
-                format!(
+                let path = format!(
                     "{}/{}",
                     p.file_name().unwrap_or(p.as_os_str()).to_string_lossy(),
                     self.browser.location.path.display()
-                )
+                );
+                if self.browser.location.empty_group {
+                    let count = self.browser.location.groups.last().map_or(0, Vec::len);
+                    format!("{path} · vacíos ({count})")
+                } else {
+                    path
+                }
             })
             .unwrap_or_default();
         let status = if self.notice.is_some() && self.activity == "Comprobando cambios…" {
@@ -2204,6 +2216,28 @@ fn route_chord(
         ChordOutcome::Exit => app.request_exit(),
     }
 }
+fn process_navigation_repeats(
+    app: &mut App,
+    navigation: &mut NavigationEdges,
+    now: Instant,
+) -> bool {
+    let repeats = navigation.repeats(now);
+    if repeats.is_empty() {
+        return false;
+    }
+    for (_, direction) in repeats {
+        app.action(match direction {
+            DigitalDirection::Up => Action::Up,
+            DigitalDirection::Down => Action::Down,
+            DigitalDirection::Left => Action::Left,
+            DigitalDirection::Right => Action::Right,
+        });
+    }
+    if app.browser.tab == Tab::List {
+        app.refresh_rows(frame(app.width, app.height));
+    }
+    true
+}
 fn controller_down_action(event: &Event) -> Option<(u32, Action)> {
     let Event::ControllerButtonDown {
         which,
@@ -2267,7 +2301,8 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     while app.running {
         app.poll();
         let mut got = false;
-        for event in events.poll_iter() {
+        // Bound per-frame input work so bursts cannot starve drawing.
+        for event in events.poll_iter().take(128) {
             got = true;
             let mapped_button = controller_down_action(&event);
             match event {
@@ -2449,15 +2484,9 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                 _ => {}
             }
         }
-        for (_, direction) in navigation.repeats(Instant::now()) {
-            app.action(match direction {
-                DigitalDirection::Up => Action::Up,
-                DigitalDirection::Down => Action::Down,
-                DigitalDirection::Left => Action::Left,
-                DigitalDirection::Right => Action::Right,
-            });
-        }
-        redraw |= got || app.dirty || app.worker.is_some();
+        let repeated_navigation =
+            process_navigation_repeats(&mut app, &mut navigation, Instant::now());
+        redraw |= got || repeated_navigation || app.dirty || app.worker.is_some();
         // A completed worker may have published a new index without an SDL event.
         if app.dirty && app.session.is_some() {
             app.rebuild_scene();
@@ -2892,7 +2921,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_virtual_map_group_opens_as_read_only_list() {
+    fn empty_virtual_group_keeps_map_and_switches_views_coherently() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -2930,14 +2959,161 @@ mod tests {
             command,
             Command::DeleteFocused | Command::DeleteSelected | Command::Mark
         )));
+        app.command(Command::DeleteFocused);
+        assert!(
+            app.modal.is_none(),
+            "a virtual group must never form a delete preview"
+        );
         app.browser.tab = Tab::Map;
         app.browser.focus = Some(Target::Empty(vec![id]));
         app.open();
+        assert_eq!(app.browser.tab, Tab::Map);
+        assert!(app.browser.location.empty_group);
+        app.rebuild_scene();
+        assert_eq!(app.scene.scope_total, 0);
+        assert!(
+            app.scene
+                .blocks
+                .iter()
+                .any(|block| block.block.target == Target::Node(id))
+        );
+        app.action(Action::R1);
+        app.rebuild_scene();
+        app.refresh_rows(frame(app.width, app.height));
         assert_eq!(app.browser.tab, Tab::List);
         assert_eq!(app.browser.ids(&index), vec![id]);
-        assert!(app.browser.location.empty_group);
+        assert!(app.scene.rows.iter().any(|row| row.id == id));
+        app.action(Action::L1);
+        app.rebuild_scene();
+        assert_eq!(app.browser.tab, Tab::Map);
+        assert!(
+            app.scene
+                .blocks
+                .iter()
+                .any(|block| block.block.target == Target::Node(id))
+        );
         assert!(app.browser.back());
         assert!(!app.browser.location.empty_group);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn held_navigation_repeats_refresh_visible_rows_without_new_sdl_events() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("retrotree-scroll-{}-{nonce}", std::process::id()));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        for n in 0..100 {
+            fs::write(root.join(format!("file_{n:03}.bin")), []).unwrap();
+        }
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let index = std::sync::Arc::clone(&session.index);
+        let mut app = App::new(None, None, 640, 480);
+        app.root = Some(root);
+        app.session = Some(session);
+        app.mode = Mode::Manual;
+        app.browser.tab = Tab::List;
+        app.list = treemap::children(&index, 0);
+        app.row = 0;
+        app.rebuild_scene();
+        app.refresh_rows(frame(app.width, app.height));
+        assert_eq!(
+            app.scene.rows.first().map(|row| row.id),
+            app.list.first().copied()
+        );
+
+        let mut navigation = NavigationEdges::default();
+        let pressed = Instant::now();
+        assert_eq!(
+            navigation.dpad(1, DigitalDirection::Down, true),
+            Some(DigitalDirection::Down)
+        );
+        app.action(Action::Down);
+        app.refresh_rows(frame(app.width, app.height));
+        let first_window = app.scene.rows.first().map(|row| row.id);
+        for repeat in 0..12 {
+            let now = pressed + Duration::from_millis(351 + repeat * 120);
+            assert!(process_navigation_repeats(&mut app, &mut navigation, now));
+        }
+        assert!(app.row >= 13);
+        assert_ne!(app.scene.rows.first().map(|row| row.id), first_window);
+        assert_eq!(app.browser.focus, Some(Target::Node(app.list[app.row])));
+
+        let mut stick = NavigationEdges::default();
+        let stick_pressed = Instant::now();
+        assert_eq!(stick.axis(2, true, 16_384), Some(DigitalDirection::Right));
+        app.action(Action::Right);
+        app.refresh_rows(frame(app.width, app.height));
+        let before_stick_repeat = app.row;
+        assert!(process_navigation_repeats(
+            &mut app,
+            &mut stick,
+            stick_pressed + Duration::from_millis(351)
+        ));
+        assert!(app.row > before_stick_repeat);
+        assert_eq!(app.browser.focus, Some(Target::Node(app.list[app.row])));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn list_refresh_cost_tracks_visible_rows_for_100_to_10000_items() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-list-bench-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        for n in 0..10_000 {
+            fs::write(root.join(format!("file_{n:05}.bin")), []).unwrap();
+        }
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let index = std::sync::Arc::clone(&session.index);
+        let all_ids = treemap::children(&index, 0);
+        assert_eq!(all_ids.len(), 10_000);
+        let mut app = App::new(None, None, 640, 480);
+        app.session = Some(session);
+        app.browser.tab = Tab::List;
+        let layout = frame(app.width, app.height);
+        for count in [100, 1_000, 5_000, 10_000] {
+            app.list = all_ids[..count].to_vec();
+            app.row = count / 2;
+            let started = Instant::now();
+            for _ in 0..1_000 {
+                app.refresh_rows(layout);
+            }
+            let elapsed_us = started.elapsed().as_secs_f64() * 1_000_000.0;
+            eprintln!(
+                "LIST_REFRESH items={count} loops=1000 total_us={elapsed_us:.1} per_refresh_us={:.3} visible_rows={}",
+                elapsed_us / 1_000.0,
+                app.scene.rows.len()
+            );
+            assert!(!app.scene.rows.is_empty());
+            assert!(app.scene.rows.len() < 32);
+        }
         let _ = fs::remove_dir_all(dir);
     }
     #[test]

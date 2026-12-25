@@ -55,6 +55,10 @@ La navegación de solo lectura, cambio de vista, selección, apertura y retroces
 
 La digitalización del D-Pad y del stick izquierdo se centraliza en `controller::NavigationEdges`, compartida por RetroTree y Manager. Usa activación de 50 %, liberación de 30 %, eje dominante, deduplicación de fuentes por dirección y repetición inicial de 350 ms seguida de 120 ms. El stick derecho no participa.
 
+Las agrupaciones vacías del treemap contienen solo hijos directos de un directorio. Al entrar, la ubicación sigue siendo virtual y conserva la lista exacta de esos hijos; el mapa usa teselas de acceso iguales, no proporcionales, y las estadísticas siguen consultando los tamaños reales del índice. La Lista reutiliza esa misma lista, mientras B restaura el padre y el foco virtual. Las previsualizaciones destructivas solo se forman desde un `Target::Node` real o rutas nativas seleccionadas, nunca desde el grupo.
+
+La lista conserva un vector ordenado por escena. El foco cambia por repetición sin volver a ordenar el vector, y cada repetición refresca solamente la ventana visible antes de renderizar. El bucle SDL limita el lote de eventos a 128 por iteración para evitar que una ráfaga retrase el dibujo. En reposo sigue esperando eventos.
+
 ## Estructura sugerida
 ```text
 retrotree/

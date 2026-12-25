@@ -113,21 +113,21 @@ El modo predeterminado será Inteligente cuando no exista una preferencia guarda
 - **Componente** Analizador
 - **Tipo** Usabilidad / representación gráfica
 - **Prioridad** Baja
-- **Estado** Corregida en código; validación física pendiente
+- **Estado** Regresión corregida en código; validación física pendiente
 - **Detectado en** 0.1.0-alpha.3
 - **Versión de resolución** 0.1.0-alpha.4
 
 #### Comportamiento observado
 
-Las carpetas vacías no aparecen en la vista de treemap. Aparecen correctamente en la lista y pueden eliminarse desde ella.
+La agrupación inicial funcionaba, pero su construcción recursiva mezclaba nodos de distintos padres. Con 5.000 archivos vacíos en veinte subdirectorios, la agrupación mostraba 5.119 descendientes bajo la ruta de la raíz. Al abrirla, la interfaz cambiaba de forma implícita a Lista y al volver a Mapa no había bloques visibles.
 
-#### Posible causa
+#### Causa identificada
 
-El algoritmo del treemap podría excluir elementos de tamaño cero al calcular las superficies proporcionales. Auditar la implementación antes de confirmar la causa.
+Es un defecto de representación. El índice conservaba las relaciones padre-hijo y las rutas reales. El recolector de bloques vacíos recorría recursivamente y reunía todos los descendientes en un `Target::Empty`, por lo que la ubicación virtual retenía la ruta de la raíz y una lista aplanada. Las rutas destructivas se derivan de nodos reales y la vista previa individual exige `Target::Node`; la agrupación virtual no puede convertirse en un target de borrado. Los miembros individuales siguen sujetos a la autorización, identidad y previsualización existentes.
 
-#### Propuesta de resolución
+#### Corrección
 
-Evaluar un grupo virtual denominado «Elementos vacíos (N)» que permita acceder desde el mapa a carpetas vacías y archivos de 0 B.
+Agrupar solo hijos directos del mismo directorio. Dentro del grupo, mostrar bloques iguales de acceso, indicados como no proporcionales, sin alterar tamaños ni estadísticas. A conserva Mapa; L1/R1 cambian de vista y B vuelve al contexto previo.
 
 #### Criterios de aceptación
 
@@ -142,6 +142,29 @@ Evaluar un grupo virtual denominado «Elementos vacíos (N)» que permita accede
 - Mantener las protecciones de selección y eliminación de elementos reales.
 - No requerir escaneos adicionales para generar el grupo.
 - Validar la navegación mediante D-Pad y joystick.
+- Probar nombres repetidos en directorios distintos y confirmar que ningún grupo contiene descendientes de varios padres.
+- Validar la navegación física en XF40H.
+
+### RT-005 — La lista no se redibuja durante repetición sostenida
+
+- **Componente** Analizador
+- **Tipo** Usabilidad / rendimiento percibido
+- **Prioridad** Alta
+- **Estado** Corregido en código; validación física pendiente
+- **Detectado en** 0.1.0-alpha.4
+- **Versión de resolución** Pendiente de próximo incremento
+
+#### Comportamiento observado
+
+Al mantener D-Pad o stick izquierdo en Lista, el foco avanzaba mientras las filas visibles permanecían congeladas. Al soltar, la vista saltaba a la posición alcanzada.
+
+#### Causa identificada
+
+La repetición temporizada de `NavigationEdges` llamaba a `App::action`, pero no marcaba `redraw` ni reconstruía la ventana de filas visibles. El siguiente evento de liberación actualizaba las filas y revelaba el salto. El ordenamiento de la lista no se repetía en cada movimiento de foco.
+
+#### Corrección
+
+Cada repetición actualiza las filas visibles y solicita render. El bucle procesa un máximo de 128 eventos SDL por iteración para dar oportunidad de dibujar entre ráfagas. El orden completo permanece en la reconstrucción de escena, no en cada movimiento.
 
 ### RT-004 — Navegación bloqueada durante la verificación automática Smart
 

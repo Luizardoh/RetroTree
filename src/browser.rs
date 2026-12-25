@@ -84,6 +84,39 @@ impl Default for Browser {
     }
 }
 impl Browser {
+    fn valid_virtual_group(&self, index: &Index, ids: &[NodeId], minimum: usize) -> bool {
+        if ids.len() < minimum {
+            return false;
+        }
+        let Some(first) = ids.first().and_then(|&id| index.nodes().get(id as usize)) else {
+            return false;
+        };
+        let parent = if let Some(group) = self.location.groups.last() {
+            let Some(&member) = group.first() else {
+                return false;
+            };
+            let Some(member) = index.nodes().get(member as usize) else {
+                return false;
+            };
+            member.parent
+        } else {
+            let Some(parent) = index.find(&self.location.path) else {
+                return false;
+            };
+            parent
+        };
+        if first.parent != parent {
+            return false;
+        }
+        let mut seen = HashSet::with_capacity(ids.len());
+        ids.iter().all(|&id| {
+            index
+                .nodes()
+                .get(id as usize)
+                .is_some_and(|node| node.parent == parent && seen.insert(id))
+        })
+    }
+
     pub fn ids(&self, index: &Index) -> Vec<NodeId> {
         if let Some(ids) = self.location.groups.last() {
             return ids.clone();
@@ -102,13 +135,20 @@ impl Browser {
                 self.location.groups.clear();
                 self.location.empty_group = false;
             }
-            Target::Other(ids) if ids.len() > 1 => {
+            Target::Other(ids) if self.valid_virtual_group(index, ids, 2) => {
                 self.history
                     .push((self.location.clone(), Some(target.clone())));
                 self.location.groups.push(ids.clone());
-                self.location.empty_group = false;
             }
-            Target::Empty(ids) if !ids.is_empty() => {
+            Target::Empty(ids)
+                if self.valid_virtual_group(index, ids, 1)
+                    && ids.iter().all(|&id| {
+                        matches!(
+                            index.nodes()[id as usize].kind,
+                            EntryKind::File | EntryKind::Directory
+                        )
+                    }) =>
+            {
                 self.history
                     .push((self.location.clone(), Some(target.clone())));
                 self.location.groups.push(ids.clone());
@@ -238,21 +278,36 @@ mod tests {
     }
     #[test]
     fn virtual_history_restores_focus() {
-        let index = crate::filesystem::index::Index::new("root".into());
+        let index = crate::test_support::sample();
         let mut b = Browser::default();
-        let t = Target::Other(vec![1, 2, 3]);
+        let t = Target::Other(vec![1, 4]);
         assert!(b.enter(&index, t.clone()));
-        assert_eq!(b.ids(&index), vec![1, 2, 3]);
+        assert_eq!(b.ids(&index), vec![1, 4]);
         assert!(b.back());
         assert_eq!(b.focus, Some(t));
         assert!(!b.enter(&index, Target::Other(vec![1])));
     }
     #[test]
     fn virtual_groups_cannot_be_marked() {
-        let index = crate::filesystem::index::Index::new("root".into());
+        let index = crate::test_support::sample();
         let mut b = Browser::default();
         b.mark(&index, &Target::Other(vec![1, 2]));
+        b.mark(&index, &Target::Empty(vec![1, 4]));
         assert!(b.marks.is_empty());
+    }
+    #[test]
+    fn empty_and_other_subgroups_stay_in_one_real_parent_scope() {
+        let index = crate::test_support::sample();
+        let mut browser = Browser::default();
+        assert!(!browser.enter(&index, Target::Empty(vec![2, 4])));
+        browser.location.path = PathBuf::from("Carpeta ñ");
+        assert!(browser.enter(&index, Target::Empty(vec![2, 3])));
+        assert!(browser.location.empty_group);
+        assert!(browser.enter(&index, Target::Other(vec![2, 3])));
+        assert!(browser.location.empty_group);
+        assert!(browser.back());
+        assert!(browser.location.empty_group);
+        assert_eq!(browser.ids(&index), vec![2, 3]);
     }
     #[test]
     fn selected_parent_paths_remove_redundant_descendants() {

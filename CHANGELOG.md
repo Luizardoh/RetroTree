@@ -13,6 +13,7 @@ Experimental alpha builds listed below were development artifacts and were not p
 
 ### Fixed
 - Reconcile cached incomplete branches during Smart updates even when their immediate child listing is unchanged, and recursively index newly discovered directories.
+- Keep zero-size treemap groups within one real parent and retain map/list context without switching views on open. Redraw the visible list window on timed navigation repeats and cap SDL event work per frame.
 
 ## [0.1.0-alpha.4] - Experimental build prepared, not published
 

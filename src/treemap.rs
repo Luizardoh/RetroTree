@@ -257,9 +257,9 @@ pub fn layout_view_by(
     )
 }
 
-/// Layout real-size entries and expose known zero-weight entries through a
-/// separate virtual group. The group reserves display space without assigning
-/// any size to its members.
+/// Lay out real-size entries and expose direct zero-size children in their
+/// parent's scope. Inside the virtual group, equal access tiles are explicitly
+/// non-proportional and do not alter any indexed size.
 pub fn layout_view_by_with_empty(
     index: &Index,
     ids: &[NodeId],
@@ -281,52 +281,43 @@ pub fn layout_view_by_with_empty(
         if depth == 0 || r.area() == 0 {
             return;
         }
-        let mut empty = Vec::new();
-        fn collect_empty(
-            index: &Index,
-            ids: &[NodeId],
-            options: ViewOptions,
-            weight: &impl Fn(NodeId) -> u64,
-            out: &mut Vec<NodeId>,
-        ) {
-            for &id in ids {
-                let node = &index.nodes()[id as usize];
-                let zero_size = match options.zero_metric {
-                    ZeroMetric::Logical => node.logical == 0,
-                    ZeroMetric::Physical => node.allocated == Some(0),
-                    ZeroMetric::Difference => node.logical == 0 && node.allocated == Some(0),
-                };
-                if !node.counted || !node.complete || weight(id) != 0 || !zero_size {
-                    continue;
-                }
-                match node.kind {
-                    EntryKind::File => {
-                        out.push(id);
-                    }
-                    EntryKind::Directory => {
-                        let children = children(index, id);
-                        if children.is_empty() {
-                            out.push(id);
-                        } else {
-                            collect_empty(index, &children, options, weight, out);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if options.show_empty {
-            collect_empty(index, ids, options, weight, &mut empty);
-        }
-        let items = ids
+        let is_zero = |id: NodeId| {
+            let node = &index.nodes()[id as usize];
+            let metric_is_zero = match options.zero_metric {
+                ZeroMetric::Logical => node.logical == 0,
+                ZeroMetric::Physical => node.allocated == Some(0),
+                ZeroMetric::Difference => node.logical == 0 && node.allocated == Some(0),
+            };
+            node.counted && node.complete && weight(id) == 0 && metric_is_zero
+        };
+        let empty: Vec<_> = if options.show_empty {
+            ids.iter()
+                .copied()
+                .filter(|&id| {
+                    is_zero(id)
+                        && matches!(
+                            index.nodes()[id as usize].kind,
+                            EntryKind::File | EntryKind::Directory
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // While inside a zero-size group, blocks are equal access affordances.
+        // Weight one exists only for this geometry and never reaches statistics.
+        let items: Vec<_> = ids
             .iter()
-            .map(|&id| Item {
-                id,
-                weight: if index.nodes()[id as usize].counted {
-                    weight(id)
+            .filter_map(|&id| {
+                if options.show_empty {
+                    let node = &index.nodes()[id as usize];
+                    (node.counted && weight(id) > 0).then_some(Item {
+                        id,
+                        weight: weight(id),
+                    })
                 } else {
-                    0
-                },
+                    is_zero(id).then_some(Item { id, weight: 1 })
+                }
             })
             .collect();
         let empty_band = if empty.is_empty() || r.h == 0 {
@@ -611,7 +602,8 @@ mod hierarchy_tests {
             },
             |id| index.nodes()[id as usize].logical,
         );
-        assert!(inside_group.is_empty());
+        assert_eq!(inside_group.len(), 1);
+        assert_eq!(inside_group[0].target, Target::Node(3));
     }
     #[test]
     fn physical_empty_group_requires_known_complete_zero_allocation() {
@@ -648,6 +640,136 @@ mod hierarchy_tests {
         assert!(empty.contains(&3));
         assert!(empty.contains(&sparse));
         assert!(!empty.contains(&2));
+    }
+    #[test]
+    fn empty_groups_never_flatten_descendants_or_mix_parent_paths() {
+        let mut index = Index::new("root".into());
+        let outer_a =
+            crate::test_support::add(&mut index, 0, "RetroTree_TEST_52", EntryKind::Directory, 0);
+        let dir_a = crate::test_support::add(&mut index, outer_a, "dir_1", EntryKind::Directory, 0);
+        let dir_b = crate::test_support::add(&mut index, outer_a, "dir_2", EntryKind::Directory, 0);
+        let file_a = crate::test_support::add(&mut index, dir_a, "file_1.bin", EntryKind::File, 0);
+        let file_b = crate::test_support::add(&mut index, dir_b, "file_1.bin", EntryKind::File, 0);
+        let root_ids = children(&index, 0);
+        let options = ViewOptions {
+            expanded: false,
+            show_empty: true,
+            zero_metric: ZeroMetric::Logical,
+        };
+        let root_blocks = layout_view_by_with_empty(
+            &index,
+            &root_ids,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 200,
+            },
+            1,
+            options,
+            |id| index.nodes()[id as usize].logical,
+        );
+        let root_empty = root_blocks
+            .iter()
+            .find_map(|block| match &block.target {
+                Target::Empty(ids) => Some(ids),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(root_empty, &[outer_a]);
+        assert!(
+            root_empty
+                .iter()
+                .all(|&id| index.nodes()[id as usize].parent == 0)
+        );
+
+        let access = layout_view_by_with_empty(
+            &index,
+            root_empty,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 200,
+            },
+            1,
+            ViewOptions {
+                show_empty: false,
+                ..options
+            },
+            |id| index.nodes()[id as usize].logical,
+        );
+        assert!(
+            access
+                .iter()
+                .any(|block| block.target == Target::Node(outer_a))
+        );
+        assert!(
+            !access
+                .iter()
+                .any(|block| block.target == Target::Node(file_a)
+                    || block.target == Target::Node(file_b))
+        );
+
+        let folder_ids = children(&index, outer_a);
+        let folder_blocks = layout_view_by_with_empty(
+            &index,
+            &folder_ids,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 200,
+            },
+            1,
+            options,
+            |id| index.nodes()[id as usize].logical,
+        );
+        let folders_empty = folder_blocks
+            .iter()
+            .find_map(|block| match &block.target {
+                Target::Empty(ids) => Some(ids),
+                _ => None,
+            })
+            .unwrap();
+        let mut folders = folders_empty.clone();
+        folders.sort_unstable();
+        let mut expected_folders = vec![dir_a, dir_b];
+        expected_folders.sort_unstable();
+        assert_eq!(folders, expected_folders);
+        assert!(
+            folders_empty
+                .iter()
+                .all(|&id| index.nodes()[id as usize].parent == outer_a)
+        );
+
+        let file_ids = children(&index, dir_a);
+        let file_blocks = layout_view_by_with_empty(
+            &index,
+            &file_ids,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 200,
+            },
+            1,
+            options,
+            |id| index.nodes()[id as usize].logical,
+        );
+        let files_empty = file_blocks
+            .iter()
+            .find_map(|block| match &block.target {
+                Target::Empty(ids) => Some(ids),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(files_empty, &[file_a]);
+        assert_ne!(index.relative_path(file_a), index.relative_path(file_b));
+        assert_eq!(
+            index.relative_path(file_a).parent(),
+            Some(std::path::Path::new("RetroTree_TEST_52/dir_1"))
+        );
     }
     #[test]
     fn depth_and_mixed_children_use_real_ids() {
