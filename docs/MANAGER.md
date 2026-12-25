@@ -1,14 +1,24 @@
 # RetroTree Manager
 
-## Versiones independientes y paquete alpha.2
+## Versiones independientes y paquete alpha.3
 
-RetroTree analizador está en `0.1.0-alpha.2`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador que se generó en la misma ejecución, por lo que una instalación alpha.1 reconoce alpha.2 como una actualización mediante comparación SemVer estándar. No requiere desinstalación y conserva la caché y preferencias administradas por las rutas existentes.
+RetroTree analizador se incrementa a `0.1.0-alpha.3`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
 
-El workflow Experimental ROCKNIX ARM64 comprueba estas dos versiones, verifica el checksum del tarball `retrotree-v0.1.0-alpha.2-rocknix-arm64.tar.gz` y confirma que el ZIP offline del Manager contiene ese tarball y su checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
+El workflow Experimental ROCKNIX ARM64 comprobará estas dos versiones, verificará el checksum de `retrotree-v0.1.0-alpha.3-rocknix-arm64.tar.gz` y confirmará que el ZIP offline del Manager contiene el tarball y el checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
+
+## Validación física offline alpha.1 → alpha.2
+
+El usuario confirmó que RetroTree Manager `0.1.0-alpha.1` actualizó la instalación existente del analizador de alpha.1 a alpha.2 mediante un paquete local offline. La actualización terminó sin incidencias y no requirió desinstalación previa. Esto valida esa transición física concreta, no la futura alpha.2 → alpha.3 ni las actualizaciones online de M2.
+
+Para alpha.3 se mantiene la comparación SemVer normal y la prueba automatizada verifica que una instalación alpha.2 identifique alpha.3 como versión más reciente. Las notas independientes están en [RetroTree CHANGELOG](../CHANGELOG.md) y [Manager CHANGELOG](../manager/CHANGELOG.md). Los ZIP experimentales llevan copias externas de ambos changelogs, fuera del TAR instalable del analizador, cuyo manifiesto de archivos permanece sin cambios para compatibilidad con Manager alpha.1.
+
+Mostrar las notas entre la versión instalada y la disponible queda como mejora futura. Debe cubrir las actualizaciones online de GitHub Releases y los paquetes locales, sin cambiar ahora el protocolo ni añadir dependencias de red.
 
 ## Estado al 23 de diciembre de 2026
 
 M1 y M2 permanecen abiertos. El código incluye el gestor SDL2, validación de paquetes TAR.GZ, planificación, diario persistente para Linux, preferencias JSON y el adaptador HTTPS de GitHub Releases. El empaquetador genera ZIP offline y online a partir de ejecutables ARM64 verificados. No se ha generado un ZIP instalable real ni se ha compilado el adaptador Linux en esta sesión.
+
+El usuario también confirmó que, en hardware, tres pruebas físicas de eliminación del analizador pasaron: cancelar, eliminar un archivo individual y eliminar un directorio recursivamente. La selección/eliminación múltiple todavía requiere validación física. Estos resultados corresponden a RetroTree y no cambian el estado de publicación del Manager.
 
 ## Primera validación física en XF40H
 
@@ -109,3 +119,7 @@ Solo se consideran archivos de caché con nombres exactos `rt-<16 dígitos hex>.
 El usuario confirmó como completadas las doce comprobaciones funcionales de M1 en XF40H con AURKNIX. Entre los resultados comunicados se incluyen migración manual con caché conservada, persistencia en Tools tras reiniciar, reconocimiento de versión, navegación con stick izquierdo, reinstalación de la misma versión, reparación de un lanzador ausente, limpieza con cero residuos y desinstalación conservando una caché de 4 MiB. Las pruebas de recuperación ante interrupciones y la eliminación efectiva de descargas incompletas siguen pendientes.
 
 La corrección visual M1.1 pertenece a RetroTree (la herramienta): corrige su componente de texto y glifos en `src/gui/render.rs`. Centra A/B/X/Y con métricas de fontdue y bordes rasterizados uniformemente; centra las etiquetas de las teclas y coloca sus descripciones justo después, ajustadas al espacio disponible. No implementa internacionalización ni cambia el layout del Manager. Las capturas de smoke SDL en Windows son evidencia de layout, no una prueba física adicional. Pasaron fmt, Clippy con `-D warnings`, 104 pruebas y el build release offline en Windows.
+
+El usuario confirma que en XF40H funcionan la cancelación de borrado, la eliminación individual de archivos y la eliminación recursiva de carpetas. La eliminación múltiple continúa pendiente de prueba física. La sesión de hardware no valida las garantías de interrupción y recuperación ni el borrado en más casos de borde.
+
+Está prevista una mejora futura para mostrar las notas entre la versión instalada y la disponible antes de confirmar una actualización. Debe contemplar Releases online y paquetes locales. No forma parte de esta fase ni modifica el protocolo existente.

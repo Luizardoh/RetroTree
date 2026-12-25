@@ -31,6 +31,7 @@ Estado: borrador inicial de especificación v0.1 · 20-12-2026.
 - No marcar una prueba como aprobada sin ejecutarla. No declarar compatibilidad ARM64/ROCKNIX hasta la validación real.
 - No realizar commits, push, cambios de rama destructivos ni instalar paquetes globales sin autorización. Nunca sobrescribir trabajo del usuario; mantener logs locales, caches, target/ y datos reales fuera de Git.
 - Al finalizar cada incremento actualizar PROGRESS.md: cambios, comandos, resultados, riesgos y siguiente paso. Actualizar especificaciones si se aprueba una decisión nueva.
+- Registrar los cambios relevantes para el usuario en el changelog del componente correspondiente. Los cambios pendientes de versión van en `Unreleased`. Al incrementar una versión, mover sus cambios a la sección de esa versión y mantener sincronizados el código, los paquetes y las notas. No modificar entradas históricas salvo para corregir errores documentales. RetroTree y RetroTree Manager tienen changelogs independientes.
 - No añadir historial Git, código ni artefactos de compilación en nombre de este paquete documental: el repositorio lo prepara Hermes con el usuario.
 
 ## Primer encargo recomendado

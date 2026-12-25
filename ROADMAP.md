@@ -14,9 +14,15 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
 | 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
 
-### Fase 5.1 — refinamiento de Smart, navegación y versión alpha.2
+### Fase 5.1 — refinamiento funcional y Alpha 3
 
-Implementa verificación incremental condicionada por diferencias observables al abrir una caché Smart, actualización superficial manual, navegación compartida D-Pad/stick izquierdo, jerarquía de etiquetas del treemap y resaltado segmentado de ruta. RetroTree pasa a `0.1.0-alpha.2`; Manager sigue en `0.1.0-alpha.1`. La validación Windows local no sustituye el paquete ni las pruebas físicas ARM64, que siguen pendientes.
+Incluye selección múltiple global inmediata con X, alcance separado de acciones Y individuales/colectivas, limpieza desde Select/Start/Y, colores, contador y ruta continua. Smart también reconcilia ramas ya conocidas como incompletas sin escanear ramas completas sin diferencias. El analizador se incrementa a `0.1.0-alpha.3`; Manager permanece en `0.1.0-alpha.1`. Alpha 3 es un paquete experimental para probar en hardware, no una publicación oficial. La eliminación múltiple y la validación ARM64 siguen pendientes de prueba física.
+
+La visualización de notas de cambio al actualizar queda como mejora futura de Manager para Releases online y paquetes locales. No forma parte de este incremento.
+
+### Notas de versión previas a la instalación — mejora futura de Manager
+
+Permitir consultar los cambios entre la versión instalada y la disponible antes de confirmar una actualización, tanto desde GitHub Releases como desde paquetes locales. Este trabajo es posterior y no se implementa en fase 5.1. No añade dependencias de red ni modifica el protocolo actual.
 
 ### Gates de aprobación
 - G1: SDL2 en Windows. Si falla bundled por dependencia CMake, investigar alternativas (biblioteca compilada o toolchain compatible) y explicar antes de instalar o cambiar versiones.

@@ -11,7 +11,7 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 
 ## Requisitos acordados
 
-- Versión del analizador: 0.1.0-alpha.2. RetroTree Manager conserva su ciclo independiente 0.1.0-alpha.1. El empaquetado toma cada versión de su propio manifiesto Cargo.
+- Versión objetivo del analizador: 0.1.0-alpha.3. RetroTree Manager conserva su ciclo independiente 0.1.0-alpha.1. El empaquetado toma cada versión de su propio manifiesto Cargo. Alpha 3 es una compilación experimental sin publicación oficial.
 
 - Arquitectura híbrida aprobada el 21-12-2026. Escáner e índice propios, componentes reutilizables evaluados por separado y caché incremental propia en fase 3. Véase ARCHITECTURE.md y RESEARCH.md.
 - Destino inicial: retroconsola XF40H, SoC Rockchip RK3326, arquitectura ARM64, ROCKNIX. Confirmar versión, nombre de dispositivo, resolución, ABI y backend gráfico reales.
@@ -28,7 +28,7 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 1. Detectar raíces de juegos y volúmenes, con vista de estado/espacio libre.
 2. Crear índice al primer uso o al solicitarlo; cargar caché al volver a abrir; refrescar por carpeta.
 3. Representar tamaños mediante treemap y lista ordenada; entrar/salir, mostrar ruta, tamaño, tipo y estado de frescura.
-4. Marcar uno o varios elementos, previsualizar eliminación y ejecutar una operación verificada; reconciliar índice y espacio libre.
+4. Seleccionar uno o varios elementos con X, previsualizar eliminación y ejecutar una operación verificada; reconciliar índice y espacio libre.
 5. Configurar controles y modo de indexación; mostrar progreso, cancelación y errores recuperables.
 6. Distribución ejecutable para Windows de prueba y paquete para ROCKNIX tras comprobar el hardware.
 7. Acceso de solo lectura a otras raíces aprobadas, bajo demanda; excluir sistemas de archivos virtuales.

@@ -81,6 +81,10 @@ def main():
         mgr.mkdir()
         shutil.copyfile(args.manager, mgr / "retrotree-manager")
         shutil.copyfile("packaging/rocknix/RetroTree Manager.sh", root / "RetroTree Manager.sh")
+        # Keep changelogs outside the analyzer TAR so Manager alpha.1's strict
+        # package manifest and installed file set remain compatible.
+        shutil.copyfile("manager/CHANGELOG.md", mgr / "CHANGELOG.md")
+        shutil.copyfile("CHANGELOG.md", mgr / "RetroTree-CHANGELOG.md")
         for n in ["LICENSE", "THIRD_PARTY_NOTICES.md"]:
             shutil.copyfile(n, mgr / n)
         shutil.copyfile(args.abi_report, mgr / "ABI-report.txt")
@@ -93,6 +97,7 @@ def main():
         paths += [str(f.as_posix()) for f in Path("manager").rglob("*") if f.is_file()]
         paths += ["scripts/package-manager.py", "packaging/rocknix/RetroTree Manager.sh",
                   "docs/MANAGER.md", "docs/MANAGER-LICENSES.md", "docs/manager-manifest.schema.json",
+                  "CHANGELOG.md", "manager/CHANGELOG.md",
                   ".github/workflows/manager-release.yml", ".github/workflows/manager-resolve.yml"]
         with tarfile.open(mgr / "project-source.tar.gz", "w:gz") as source:
             for n in sorted(set(paths)):

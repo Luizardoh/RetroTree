@@ -1,0 +1,46 @@
+# Changelog
+
+All notable user-facing changes to RetroTree are recorded here. This project follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Experimental alpha builds listed below were development artifacts and were not published as official GitHub Releases. The repository has no corresponding tags. Historical assignments are reconstructed from the available Git history and project records, so details that cannot be attributed with confidence are omitted.
+
+## [Unreleased]
+
+### Changed
+- Keep the global selection active by default. X selects or deselects the focused item, while Select clears the selection.
+- Make contextual actions state their scope explicitly and show selection feedback consistently in the map and list.
+- Keep the focused route readable as one left-aligned path.
+
+### Fixed
+- Reconcile cached incomplete branches during Smart updates even when their immediate child listing is unchanged, and recursively index newly discovered directories.
+
+## [0.1.0-alpha.3] - Experimental build prepared, not published
+
+### Added
+- Global multi-selection across directories and explicit individual and collective contextual actions.
+- Separate selection clearing actions in the contextual and main menus.
+
+### Changed
+- Improved selection counter, label colors, controller guidance and focused-path layout.
+- Smart refresh reconciles known incomplete branches while retaining selective traversal.
+
+### Fixed
+- Corrected incomplete indexing of a newly discovered nested directory tree when parent metadata did not reveal a listing difference.
+
+## [0.1.0-alpha.2] - Experimental build, date not recorded
+
+### Added
+- Experimental RetroTree Manager distribution packaging and offline analyzer package support.
+- Safe deletion and localized index refresh on supported platforms.
+- Contextual deletion icons with a safe renderer fallback for unknown decorative icons.
+
+### Changed
+- Refined Smart refresh, controller navigation and treemap readability.
+
+## [0.1.0-alpha.1] - Experimental build, date not recorded
+
+### Added
+- Initial experimental storage explorer with indexed file navigation, treemap and list views, persistent cache and SDL2 controller input.
+
+### Note
+- The repository history and progress records do not identify a definitive release date or a complete user-facing change list for this experimental build.

@@ -1,6 +1,6 @@
 # RetroTree
 
-RetroTree is an offline, gamepad-first storage explorer for retro handhelds. It displays a hierarchical treemap and a list of indexed files. The current experimental interface is read-only.
+RetroTree is an offline, gamepad-first storage explorer for retro handhelds. It displays a hierarchical treemap and a list of indexed files, with safe file deletion available on supported platforms.
 
 ## Status
 
@@ -25,7 +25,7 @@ On Linux, pass an absolute `--scan-root` and a separate `--cache-dir`. On Linux 
 
 ## Controls
 
-Use the D-pad to navigate, A to enter, B to go back, X to mark, and Y for information and update actions. L1/R1 switch tabs, L2/R2 change map depth, Start opens the menu and Select changes selection mode. Keyboard equivalents are documented in [UI_SPEC.md](UI_SPEC.md).
+Use the D-pad to navigate, A to enter, B to go back, X to select or deselect the focused item, and Y for contextual actions. Selection is always active and can span directories. Select clears the global selection. Start opens the main menu. L1/R1 switch tabs and L2/R2 change map depth. Keyboard equivalents are documented in [UI_SPEC.md](UI_SPEC.md).
 
 ## Experimental ROCKNIX build
 
@@ -34,6 +34,8 @@ The **Experimental ROCKNIX ARM64** GitHub Actions workflow runs manually. Its ar
 ## Development
 
 See [PROGRESS.md](PROGRESS.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) for decisions, tests and remaining work. Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+User-facing changes are tracked separately in the [RetroTree changelog](CHANGELOG.md) and the [RetroTree Manager changelog](manager/CHANGELOG.md).
 
 ## License
 
