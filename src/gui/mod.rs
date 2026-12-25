@@ -2441,6 +2441,8 @@ fn raw_mapping() -> Vec<Option<Action>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
     #[test]
     fn trigger_edges_are_hysteretic_and_per_device() {
         let mut edges = TriggerEdges::default();
@@ -2580,7 +2582,7 @@ mod tests {
                 panic!("individual delete preview missing")
             };
             assert_eq!(targets.len(), 1);
-            assert_eq!(targets[0].path, PathBuf::from("nested/focus.rom"));
+            assert_eq!(targets[0].path.as_path(), Path::new("nested/focus.rom"));
             app.confirm_delete(true);
             let Some(Modal::DeleteConfirm(targets, _, _)) = &app.modal else {
                 panic!("collective delete preview missing")
@@ -2589,7 +2591,7 @@ mod tests {
             assert!(
                 targets
                     .iter()
-                    .any(|target| target.path == PathBuf::from("root.rom"))
+                    .any(|target| target.path.as_path() == Path::new("root.rom"))
             );
         }
         app.modal = None;
