@@ -1,6 +1,14 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
+### Diagnóstico del workflow ARM64 de Alpha 5
+
+- La salida compartida termina con el informe y dependencias del analizador. La validación del Manager ocurría después y su salida se redirigía a un archivo sin imprimirse al fallar, por lo que el log no identificaba si se detenía en la ABI del Manager o en una comprobación posterior.
+- Se encontró además una regresión determinista de Alpha 5: el workflow seguía exigiendo `0.1.0-alpha.4` tanto para la versión de Cargo como para el manifiesto del paquete. `test` devolvía 1 sin indicar el valor esperado. El workflow ahora exige alpha.5 y reporta explícitamente versiones reales/esperadas.
+- El paso distingue ELF/SDL/glibc y dependencias dinámicas del analizador y Manager. También identifica fallos de empaquetado, checksum, archivos requeridos, contenido ZIP y versión del manifiesto. Las verificaciones ABI permanecen activas con los mismos límites.
+- La validación local en Windows está limitada a revisión estática y sintaxis Python. No se puede ejecutar aquí `readelf`, `ldd` ni la compilación/empaquetado nativos ARM64, así que el workflow debe volver a ejecutarse para confirmar el resultado real.
+- RetroTree sigue en `0.1.0-alpha.5` y Manager en `0.1.0-alpha.1`. No se creó commit, no se hizo push ni se publicó un release.
+
 ### Regresión RT-003 y RT-005 — agrupaciones vacías y lista
 
 - En el escenario físico informado (5.000 archivos de 0 B en veinte directorios), la relación padre-hijo del índice sigue siendo la fuente de rutas reales. El defecto estaba en la representación: `collect_empty` descendía recursivamente y aplanaba nodos de distintos padres en un solo grupo, dejando la ruta virtual anclada en `roms/`. `confirm_delete` solo crea un target individual desde `Target::Node`; un `Target::Empty` no genera previsualización de borrado. La selección colectiva continúa operando sobre rutas reales seleccionadas.

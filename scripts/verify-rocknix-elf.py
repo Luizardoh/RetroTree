@@ -5,8 +5,17 @@ import re
 import subprocess
 
 
-def output(*args):
-    return subprocess.check_output(args, text=True)
+def output(label, *args):
+    try:
+        return subprocess.check_output(args, text=True)
+    except FileNotFoundError as error:
+        raise SystemExit(f"FAIL {label}: required tool '{args[0]}' is unavailable") from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stdout or "").strip()
+        suffix = f"\n{detail}" if detail else ""
+        raise SystemExit(
+            f"FAIL {label}: command exited with status {error.returncode}{suffix}"
+        ) from error
 
 
 def main():
@@ -14,12 +23,14 @@ def main():
     parser.add_argument("executable")
     parser.add_argument("sdl_reference", help="SDL 2.32.10 shared library")
     args = parser.parse_args()
-    header = output("readelf", "-hW", args.executable)
-    program = output("readelf", "-lW", args.executable)
-    dynamic = output("readelf", "-dW", args.executable)
-    versions = output("readelf", "--version-info", "-W", args.executable)
-    symbols = output("readelf", "--dyn-syms", "-W", args.executable)
-    exports = output("nm", "-D", "--defined-only", "--format=posix", args.sdl_reference)
+    print(f"ELF target: {args.executable}")
+    print(f"SDL ABI reference: {args.sdl_reference}")
+    header = output("ELF header inspection", "readelf", "-hW", args.executable)
+    program = output("program header inspection", "readelf", "-lW", args.executable)
+    dynamic = output("dynamic section inspection", "readelf", "-dW", args.executable)
+    versions = output("glibc version inspection", "readelf", "--version-info", "-W", args.executable)
+    symbols = output("required SDL symbol inspection", "readelf", "--dyn-syms", "-W", args.executable)
+    exports = output("SDL reference export inspection", "nm", "-D", "--defined-only", "--format=posix", args.sdl_reference)
     checks = {
         "ELF64": "ELF64" in header,
         "little endian": "little endian" in header,

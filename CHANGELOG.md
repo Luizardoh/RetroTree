@@ -6,6 +6,9 @@ Experimental alpha builds listed below were development artifacts and were not p
 
 ## [Unreleased]
 
+### Fixed
+- Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
+
 ## [0.1.0-alpha.5] - Experimental build prepared, not published
 
 ### Changed

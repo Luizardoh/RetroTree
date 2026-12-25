@@ -70,38 +70,124 @@ jobs:
           cmake --build "$RUNNER_TEMP/sdl-build" --target SDL2 --parallel 4
       - name: Verify ELF and package
         run: |
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+          require_file() {
+            if [[ ! -f "$1" ]]; then fail "$2 is missing: $1"; fi
+          }
+          require_equal() {
+            if [[ "$2" != "$3" ]]; then
+              fail "$1 mismatch: expected '$3', got '$2'"
+            fi
+          }
+          require_archive_entry() {
+            if ! grep -Fq -- "$2" "$1"; then
+              fail "offline Manager archive is missing entry '$2'"
+            fi
+          }
+
           reference=$(find "$RUNNER_TEMP/sdl-build" -name 'libSDL2-2.0.so.0' -print -quit)
-          test -n "$reference"
+          [[ -n "$reference" ]] || fail "SDL 2.32.10 ABI reference was not built"
+          require_file "$reference" "SDL ABI reference"
           mkdir -p target/rocknix
           binary=target/aarch64-unknown-linux-gnu/release/retrotree
-          if ! python3 scripts/verify-rocknix-elf.py "$binary" "$reference" > target/rocknix/ABI-report.txt; then
-            cat target/rocknix/ABI-report.txt
+          manager=target/aarch64-unknown-linux-gnu/release/retrotree-manager
+          require_file "$binary" "RetroTree analyzer executable"
+          require_file "$manager" "RetroTree Manager executable"
+
+          analyzer_abi=target/rocknix/Analyzer-ABI-report.txt
+          analyzer_deps=target/rocknix/Analyzer-runner-dependencies.txt
+          manager_abi=target/rocknix/Manager-ABI-report.txt
+          manager_deps=target/rocknix/Manager-runner-dependencies.txt
+          if ! python3 scripts/verify-rocknix-elf.py "$binary" "$reference" > "$analyzer_abi"; then
+            echo "FAIL: RetroTree analyzer ELF/SDL/glibc ABI validation" >&2
+            cat "$analyzer_abi" >&2
             exit 1
           fi
-          echo "=== Runner dynamic dependencies ===" >> target/rocknix/ABI-report.txt
-          ldd "$binary" | tee -a target/rocknix/ABI-report.txt
-          if grep -q 'not found' target/rocknix/ABI-report.txt; then exit 1; fi
+          if ! ldd "$binary" > "$analyzer_deps" 2>&1; then
+            echo "FAIL: could not resolve RetroTree analyzer runner dependencies" >&2
+            cat "$analyzer_deps" >&2
+            exit 1
+          fi
+          if grep -Fq 'not found' "$analyzer_deps"; then
+            echo "FAIL: unresolved RetroTree analyzer runner dependencies" >&2
+            cat "$analyzer_deps" >&2
+            exit 1
+          fi
+
+          if ! python3 scripts/verify-rocknix-elf.py "$manager" "$reference" > "$manager_abi"; then
+            echo "FAIL: RetroTree Manager ELF/SDL/glibc ABI validation" >&2
+            cat "$manager_abi" >&2
+            exit 1
+          fi
+          if ! ldd "$manager" > "$manager_deps" 2>&1; then
+            echo "FAIL: could not resolve RetroTree Manager runner dependencies" >&2
+            cat "$manager_deps" >&2
+            exit 1
+          fi
+          if grep -Fq 'not found' "$manager_deps"; then
+            echo "FAIL: unresolved RetroTree Manager runner dependencies" >&2
+            cat "$manager_deps" >&2
+            exit 1
+          fi
+
+          {
+            echo "=== RetroTree analyzer ELF / ABI ==="
+            cat "$analyzer_abi"
+            echo "=== RetroTree analyzer runner dynamic dependencies ==="
+            cat "$analyzer_deps"
+            echo "=== RetroTree Manager ELF / ABI ==="
+            cat "$manager_abi"
+            echo "=== RetroTree Manager runner dynamic dependencies ==="
+            cat "$manager_deps"
+          } > target/rocknix/ABI-report.txt
           cat target/rocknix/ABI-report.txt
-          manager=target/aarch64-unknown-linux-gnu/release/retrotree-manager
-          python3 scripts/verify-rocknix-elf.py "$manager" "$reference" > target/rocknix/Manager-ABI-report.txt
-          ldd "$manager" >> target/rocknix/Manager-ABI-report.txt
-          if grep -q 'not found' target/rocknix/Manager-ABI-report.txt; then exit 1; fi
-          cat target/rocknix/Manager-ABI-report.txt >> target/rocknix/ABI-report.txt
-          python3 scripts/package-manager.py --analyzer "$binary" --manager "$manager" --abi-report target/rocknix/ABI-report.txt --output target/manager-distribution
-          analyzer_version=$(cargo read-manifest --manifest-path Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-          manager_version=$(cargo read-manifest --manifest-path manager/Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+
+          if ! python3 scripts/package-manager.py --analyzer "$binary" --manager "$manager" --abi-report target/rocknix/ABI-report.txt --output target/manager-distribution; then
+            fail "Manager distribution packaging failed"
+          fi
+          if ! analyzer_version=$(cargo read-manifest --manifest-path Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'); then
+            fail "could not read RetroTree analyzer Cargo version"
+          fi
+          if ! manager_version=$(cargo read-manifest --manifest-path manager/Cargo.toml | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'); then
+            fail "could not read RetroTree Manager Cargo version"
+          fi
           package="retrotree-v${analyzer_version}-rocknix-arm64.tar.gz"
-          test "$analyzer_version" = "0.1.0-alpha.4"
-          test "$manager_version" = "0.1.0-alpha.1"
-          test -f "target/manager-distribution/${package}"
-          test -f "target/manager-distribution/${package}.sha256"
-          (cd target/manager-distribution && sha256sum -c "${package}.sha256")
-          test -f "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip"
-          unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "packages/${package}" >/dev/null
-          unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "packages/${package}.sha256" >/dev/null
-          unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "retrotree-manager/CHANGELOG.md" >/dev/null
-          unzip -l "target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip" | grep -F "retrotree-manager/RetroTree-CHANGELOG.md" >/dev/null
-          tar -xOzf "target/manager-distribution/${package}" manifest.json | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.1.0-alpha.4"'
+          require_equal "RetroTree analyzer Cargo version" "$analyzer_version" "0.1.0-alpha.5"
+          require_equal "RetroTree Manager Cargo version" "$manager_version" "0.1.0-alpha.1"
+          require_file "target/manager-distribution/${package}" "RetroTree analyzer package"
+          require_file "target/manager-distribution/${package}.sha256" "RetroTree analyzer checksum"
+          if ! (cd target/manager-distribution && sha256sum -c "${package}.sha256"); then
+            fail "RetroTree analyzer package checksum verification failed"
+          fi
+          offline_zip="target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip"
+          require_file "$offline_zip" "offline Manager distribution"
+          archive_listing=target/rocknix/offline-manager-archive-list.txt
+          if ! unzip -l "$offline_zip" > "$archive_listing"; then
+            fail "could not inspect offline Manager distribution archive"
+          fi
+          require_archive_entry "$archive_listing" "packages/${package}"
+          require_archive_entry "$archive_listing" "packages/${package}.sha256"
+          require_archive_entry "$archive_listing" "retrotree-manager/CHANGELOG.md"
+          require_archive_entry "$archive_listing" "retrotree-manager/RetroTree-CHANGELOG.md"
+
+          manifest=target/rocknix/analyzer-package-manifest.json
+          if ! tar -xOzf "target/manager-distribution/${package}" manifest.json > "$manifest"; then
+            fail "could not read manifest.json from RetroTree analyzer package"
+          fi
+          if ! python3 - "$manifest" "$analyzer_version" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          manifest_path, expected = sys.argv[1:]
+          actual = json.loads(Path(manifest_path).read_text(encoding="utf-8"))["version"]
+          if actual != expected:
+              print(f"FAIL: analyzer package manifest version mismatch: expected '{expected}', got '{actual}'", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"PASS analyzer package manifest version {actual}")
+          PY
+          then
+            fail "RetroTree analyzer package manifest validation failed"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, Node 24
         with:
           name: retrotree-rocknix-arm64-experimental
