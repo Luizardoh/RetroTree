@@ -166,6 +166,10 @@ impl Session {
                 stats.directories_changed += 1;
                 continue;
             }
+            let was_incomplete = self
+                .index
+                .find(&path)
+                .is_some_and(|id| !self.index.nodes()[id as usize].complete);
             let adapter = storage::open_root(&self.scope.logical_root)?;
             let stamp = adapter
                 .directory_stamp(&path)?
@@ -189,6 +193,26 @@ impl Session {
             current.sort_by(|a, b| a.name.cmp(&b.name));
             old.sort_by(|a, b| a.name.cmp(&b.name));
             if current == old {
+                if was_incomplete {
+                    let before = self.written_bytes;
+                    self.update(&path, false, cancel, progress)?;
+                    stats.written_bytes = stats
+                        .written_bytes
+                        .saturating_add(self.written_bytes.saturating_sub(before));
+                    stats.directories_changed = stats.directories_changed.saturating_add(1);
+                    for entry in &current {
+                        if entry.kind == storage::EntryKind::Directory {
+                            let child = path.join(&entry.name);
+                            if self
+                                .index
+                                .find(&child)
+                                .is_some_and(|id| !self.index.nodes()[id as usize].complete)
+                            {
+                                pending.push((child, false));
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let old_by_name: HashMap<_, _> = old.iter().map(|entry| (&entry.name, entry)).collect();
@@ -219,6 +243,18 @@ impl Session {
                 .written_bytes
                 .saturating_add(self.written_bytes.saturating_sub(before));
             stats.directories_changed = stats.directories_changed.saturating_add(1);
+            for entry in &current {
+                if entry.kind == storage::EntryKind::Directory {
+                    let child = path.join(&entry.name);
+                    if self
+                        .index
+                        .find(&child)
+                        .is_some_and(|id| !self.index.nodes()[id as usize].complete)
+                    {
+                        pending.push((child, false));
+                    }
+                }
+            }
             for child in new_dirs {
                 pending.push((child, true));
             }
@@ -1017,6 +1053,88 @@ mod tests {
         assert_eq!(session.index.nodes()[0].logical, 8);
         assert!(stats.directories_checked >= 3);
         assert!(stats.entries_checked >= 3);
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_refresh_reconciles_known_incomplete_branches_with_unchanged_parent_stamps() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-stale-branch-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("x1/RetroTree_TEST/folder_A")).unwrap();
+        fs::create_dir_all(root.join("x1/RetroTree_TEST/folder_B/subfolder")).unwrap();
+        fs::create_dir_all(root.join("untouched/deep")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        session
+            .mark_stale(Path::new("x1/RetroTree_TEST/folder_A"))
+            .unwrap();
+        session
+            .mark_stale(Path::new("x1/RetroTree_TEST/folder_B/subfolder"))
+            .unwrap();
+        let test_dir = root.join("x1/RetroTree_TEST");
+        for (path, size) in [
+            (test_dir.join("archivo_1.bin"), 2 * 1024 * 1024),
+            (test_dir.join("archivo_2.bin"), 4 * 1024 * 1024),
+            (test_dir.join("folder_A/archivo_3.bin"), 8 * 1024 * 1024),
+            (
+                test_dir.join("folder_B/subfolder/archivo_4.bin"),
+                16 * 1024 * 1024,
+            ),
+        ] {
+            fs::File::create(path).unwrap().set_len(size).unwrap();
+        }
+        // Model a filesystem whose directory timestamp precision cannot expose
+        // these deep edits to its ancestors. The incomplete cache branches must
+        // still be reconciled when their immediate listings are unchanged.
+        let adapter = storage::open_root(&root).unwrap();
+        for id in 1..session.index.nodes.len() {
+            let path = session.index.relative_path(id as u32);
+            if session.index.nodes[id].kind == storage::EntryKind::Directory {
+                let parent = path.parent().unwrap_or_else(|| Path::new(""));
+                let name = path.file_name().unwrap();
+                let mut reader = adapter.open_directory(parent).unwrap();
+                while let Some(entry) = reader.next_entry().unwrap() {
+                    if entry.name == name {
+                        session.index.nodes[id].modified_ns = entry.modified_ns;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let stats = session.smart_refresh(&cancel, &progress).unwrap();
+        let base = Path::new("x1/RetroTree_TEST");
+        assert_eq!(session.index.nodes()[0].logical, 30 * 1024 * 1024);
+        assert_eq!(
+            session.index.nodes()[session.index.find(base).unwrap() as usize].logical,
+            30 * 1024 * 1024
+        );
+        for path in [
+            "x1/RetroTree_TEST",
+            "x1/RetroTree_TEST/folder_A",
+            "x1/RetroTree_TEST/folder_B",
+            "x1/RetroTree_TEST/folder_B/subfolder",
+        ] {
+            let id = session.index.find(Path::new(path)).unwrap();
+            assert!(session.index.nodes()[id as usize].complete, "{path}");
+        }
+        assert_eq!(stats.directories_checked, 6);
+        assert!(session.index.find(Path::new("untouched/deep")).is_some());
+        assert!(
+            session.index.nodes()
+                [session.index.find(Path::new("untouched/deep")).unwrap() as usize]
+                .complete
+        );
         drop(session);
         let _ = fs::remove_dir_all(dir);
     }
