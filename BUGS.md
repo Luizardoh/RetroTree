@@ -108,8 +108,77 @@ El modo predeterminado será Inteligente cuando no exista una preferencia guarda
 - Evitar monitorización continua y escrituras innecesarias en la tarjeta SD.
 - Validar la legibilidad en las resoluciones soportadas.
 
+### RT-003 — Elementos de tamaño cero inaccesibles desde el treemap
+
+- **Componente** Analizador
+- **Tipo** Usabilidad / representación gráfica
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.3
+- **Versión de resolución** Pendiente
+
+#### Comportamiento observado
+
+Las carpetas vacías no aparecen en la vista de treemap. Aparecen correctamente en la lista y pueden eliminarse desde ella.
+
+#### Posible causa
+
+El algoritmo del treemap podría excluir elementos de tamaño cero al calcular las superficies proporcionales. Auditar la implementación antes de confirmar la causa.
+
+#### Propuesta de resolución
+
+Evaluar un grupo virtual denominado «Elementos vacíos (N)» que permita acceder desde el mapa a carpetas vacías y archivos de 0 B.
+
+#### Criterios de aceptación
+
+- No asignar tamaños ficticios a los elementos.
+- No alterar las estadísticas ni los porcentajes reales de almacenamiento.
+- Mantener accesibles los elementos de tamaño cero desde la lista.
+- Permitir navegar hacia carpetas vacías desde el mapa.
+- Contemplar directorios que contienen exclusivamente elementos de tamaño cero.
+- Respetar la métrica lógica o física activa.
+- No confundir tamaño cero con tamaño desconocido o índice incompleto.
+- No permitir eliminar directamente el grupo virtual.
+- Mantener las protecciones de selección y eliminación de elementos reales.
+- No requerir escaneos adicionales para generar el grupo.
+- Validar la navegación mediante D-Pad y joystick.
+
+### RT-004 — Navegación bloqueada durante la verificación automática Smart
+
+- **Componente** Analizador
+- **Tipo** Usabilidad / concurrencia de interfaz
+- **Prioridad** Alta
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.3
+- **Versión de resolución** Pendiente
+
+#### Comportamiento observado
+
+Al iniciar con una caché válida en modo Smart, la aplicación lanza comprobaciones automáticas. Mientras el trabajador está activo, el usuario no puede navegar normalmente por el índice cargado.
+
+#### Causa identificada
+
+La interfaz transfiere la sesión del índice al trabajador y sus acciones de navegación requieren una sesión presente en la interfaz. La comprobación puede seguir mostrando la escena construida desde la caché, pero la interfaz no aplica sus resultados progresivamente.
+
+#### Comportamiento esperado
+
+Permitir navegar de inmediato con el índice de caché mientras Smart comprueba cambios en segundo plano. Mantener la separación entre navegación de solo lectura y operaciones destructivas que requieran serialización o validación adicional.
+
+#### Criterios de aceptación
+
+- La caché válida queda disponible para navegación al terminar de cargar, aunque Smart continúe.
+- La navegación y apertura de directorios no cancelan ni esperan la comprobación automática.
+- Los resultados se reconcilian con el foco y la ubicación vigentes cuando sea seguro.
+- La interfaz informa del progreso sin hacer pasar contadores por un total acumulado si se reinician por directorio.
+- Se puede identificar en diagnóstico la ruta, motivo y duración de las verificaciones.
+- Las restricciones de operaciones destructivas se mantienen independientes del acceso de solo lectura.
+- Se valida el comportamiento en XF40H.
+
+
 ## Historial de incidencias resueltas
 
 Todavía no hay incidencias registradas en esta sección.
 
 
+
+\n

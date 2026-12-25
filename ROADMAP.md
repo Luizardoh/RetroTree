@@ -9,7 +9,7 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 | 2 | Backend de solo lectura | Fixtures, escaneo asíncrono, modelo/jerarquía y tamaños, progreso y cancelación; abstracción StorageAdapter. |
 | 3 | Persistencia e incremental | Índice versionado e identidad de alcance, arranque con caché sin reescaneo recursivo, cambios parciales y caché inválida con pruebas. |
 | 4 | Interfaz Treemap + lista | Implementada funcionalmente en Windows. Cierre provisional autorizado. Validación física y optimización en ROCKNIX pendientes. |
-| 5 | Operaciones destructivas controladas | Implementada para cierre provisional. Linux usa operaciones relativas a descriptores; Windows sigue deshabilitado. Medición localizada frente a completa disponible. Revisión Linux/ARM64 y validación destructiva controlada en XF40H pendientes. La limitación TOCTOU está documentada y no se afirman garantías absolutas frente a sustituciones concurrentes. |
+| 5 | Operaciones destructivas controladas | Implementación y validación funcional básica completadas. En XF40H con ROCKNIX/AURKNIX se superaron cancelación, borrado individual y recursivo, selección múltiple, carpetas vacías y persistencia de los cambios del índice en caché. Durante las pruebas se observó la reducción progresiva del tamaño de las carpetas. Esto no certifica cortes de energía, modificaciones concurrentes ni otros escenarios excepcionales. La limitación TOCTOU permanece documentada y no se afirman garantías absolutas. |
 | 6 | Linux / compilación ARM64 | Adelanto experimental autorizado mediante GitHub Actions ARM64, SDL2 del sistema y verificación ELF/ABI. Ejecución y mediciones en XF40H pendientes. |
 | 7 | Lanzamiento en XF40H | Arranque desde entorno ROCKNIX, /roms y /roms2 reales, mandos, rendimiento, protección y pruebas en carpeta temporal. Paquete reproducible y guía instalación. |
 | 8 | Iteración / otros modelos | Medir y optimizar; decidir biblioteca combinada, tipos, renombrar/mover u otros firmwares según demanda. |
@@ -19,6 +19,13 @@ Trabajar en fases pequeñas y revisables. Cada gate requiere pruebas ejecutadas 
 Incluye selección múltiple global inmediata con X, alcance separado de acciones Y individuales/colectivas, limpieza desde Select/Start/Y, colores, contador y ruta continua. Smart también reconcilia ramas ya conocidas como incompletas sin escanear ramas completas sin diferencias. El analizador se incrementa a `0.1.0-alpha.3`; Manager permanece en `0.1.0-alpha.1`. Alpha 3 es un paquete experimental para probar en hardware, no una publicación oficial. La eliminación múltiple y la validación ARM64 siguen pendientes de prueba física.
 
 La visualización de notas de cambio al actualizar queda como mejora futura de Manager para Releases online y paquetes locales. No forma parte de este incremento.
+
+Pendientes de fase 5.1, con alcance separado de la validación funcional básica de fase 5:
+
+- RT-001 — atajo START + SELECT para salir.
+- RT-002 — organización del menú de modos de escaneo.
+- RT-003 — representación y acceso a elementos vacíos en el treemap.
+- RT-004 — investigación y corrección del bloqueo de navegación durante verificaciones automáticas de Smart.
 
 ### Notas de versión previas a la instalación — mejora futura de Manager
 
