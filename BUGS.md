@@ -198,6 +198,127 @@ Permitir navegar de inmediato con el índice de caché mientras Smart comprueba 
 - Se valida el comportamiento en XF40H.
 
 
+### RT-006 — Espacio vacío en el treemap de directorios con contenido de tamaño cero
+
+- **Componente** Analizador / Treemap
+- **Tipo** Usabilidad / representación gráfica
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+Cuando todos los elementos de un directorio tienen tamaño cero, el área principal del treemap queda vacía y la agrupación aparece únicamente en la parte inferior.
+
+#### Propuesta de resolución
+
+Evaluar el uso del área disponible para presentar la agrupación de elementos vacíos, sin asignar tamaños ficticios ni alterar las estadísticas de almacenamiento.
+
+#### Criterios de aceptación
+
+- Mostrar la agrupación en el área disponible cuando todos los elementos tengan tamaño cero.
+- Conservar los tamaños y porcentajes reales.
+- Mantener la navegación y selección segura de los elementos reales.
+
+### RT-007 — Distribución geométrica irregular de elementos de tamaño cero
+
+- **Componente** Analizador / Treemap
+- **Tipo** Defecto visual / distribución geométrica
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+Al expandir una agrupación virtual con numerosos elementos de tamaño cero, los rectángulos presentan irregularidades en dimensiones y alineación. Aunque todos tienen tamaño lógico y físico de 0 B en el caso observado, aparecen discontinuidades entre filas y columnas.
+
+#### Posible causa
+
+La reutilización de Squarified Treemap podría generar inconsistencias por pesos visuales equivalentes, redondeo a píxeles enteros o distribución del espacio residual. Auditar la implementación antes de confirmar la causa.
+
+#### Propuesta de resolución
+
+Evaluar una cuadrícula uniforme para elementos de tamaño cero dentro de agrupaciones virtuales. Calcular sus dimensiones según la cantidad de elementos y la relación de aspecto del área disponible, distribuyendo los píxeles residuales de forma determinista.
+
+#### Criterios de aceptación
+
+- Mantener alineación consistente entre filas y columnas.
+- Minimizar diferencias dimensionales por redondeo a píxeles enteros.
+- Evitar solapamientos, discontinuidades y espacio residual innecesario.
+- Mantener una navegación espacial predecible mediante D-Pad y joystick.
+- Preservar identidad, jerarquía y selección de los elementos reales.
+- No introducir tamaños ficticios en el índice ni modificar estadísticas.
+- No alterar Squarified Treemap para elementos de tamaño positivo.
+- Mantener un coste de cálculo y memoria adecuado para RK3326 con 1 GB de RAM.
+
+#### Caso de reproducción
+
+Expandir la agrupación de elementos vacíos de /roms/RetroTree_TEST_52/dir_10, con 240 archivos de 0 B y pantalla de 720 × 720 píxeles. El defecto se aprecia especialmente en las regiones inferiores y derechas.
+
+#### Impacto
+
+Afectación estética y posible reducción de la predictibilidad de la navegación espacial. No hay evidencia de corrupción del índice, pérdida de datos ni alteración de estadísticas.
+
+
+### RT-008 — Aprovechamiento insuficiente del espacio para etiquetas del treemap
+
+- **Componente** Analizador / Treemap / Renderizado de texto
+- **Tipo** Usabilidad / Layout / Legibilidad
+- **Prioridad** Media
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+
+#### Comportamiento observado
+
+Las etiquetas de archivos y directorios se limitan a una línea en la parte superior de sus rectángulos. Los nombres largos se truncan con puntos suspensivos aunque exista espacio vertical disponible. En los archivos, que son nodos hoja, queda superficie interior sin aprovechar.
+
+#### Propuesta de resolución
+
+Diferenciar la representación según el tipo de nodo.
+
+**Archivos**
+
+- Ajustar el texto en varias líneas según el ancho y alto disponibles.
+- Aprovechar la superficie interior para mostrar la mayor cantidad posible del nombre.
+- Permitir saltos de línea en nombres sin espacios.
+- Aplicar puntos suspensivos al final de la última línea visible cuando el nombre no quepa completo.
+- Respetar el espacio de iconos e indicadores de selección.
+
+**Directorios**
+
+Añadir una opción persistente en el menú principal, «Etiquetas de directorios», con «Una línea» como valor predeterminado y «Hasta dos líneas» como alternativa.
+
+Con dos líneas habilitadas, usar la segunda únicamente cuando el nombre la necesite y exista espacio. Recalcular el área interior útil según la altura efectiva de la etiqueta y redistribuir los rectángulos descendientes en el espacio restante. Truncar al final de la segunda línea si todavía es necesario.
+
+Mantener las dimensiones exteriores del directorio y las proporciones relativas de almacenamiento de sus descendientes.
+
+#### Criterios de aceptación
+
+- Usar las métricas reales de la fuente para calcular el ajuste.
+- Respetar los límites geométricos y el clipping de cada rectángulo.
+- Evitar superposiciones entre texto, iconos, indicadores, bordes y descendientes.
+- No reducir arbitrariamente el tamaño de la fuente.
+- Contemplar nombres largos, nombres sin espacios, caracteres Unicode y rectángulos pequeños.
+- Mantener la navegación espacial con D-Pad y joystick después de recalcular la geometría.
+- Conservar el foco y la selección al modificar la configuración.
+- Persistir la configuración entre sesiones.
+- No requerir un nuevo escaneo ni modificar la caché del índice.
+- Evitar recalcular el ajuste en cada fotograma cuando geometría y contenido no cambien.
+- Mantener un coste de cálculo y memoria adecuado para RK3326 con 1 GB de RAM.
+- Aplicar el comportamiento a los elementos reales de agrupaciones virtuales de tamaño cero.
+
+#### Impacto
+
+Reducción de la legibilidad y desaprovechamiento de superficie gráfica, especialmente en pantallas pequeñas y archivos con nombres largos. No hay evidencia de afectación a la integridad del índice ni a las estadísticas de almacenamiento.
+
+Se recomienda resolver esta incidencia antes de Beta 1.
+
+
 ## Historial de incidencias resueltas
 
 - RT-001 — Alpha 4 agrega el atajo START + SELECT con cierre seguro y evita despachar las acciones individuales al formar la combinación. Pruebas automáticas cubren ambos órdenes y el mapeo SDL Start/Back. Validación física pendiente.
