@@ -21,6 +21,13 @@ Fecha de inicialización documental: 20-12-2026.
 - Se añadieron pruebas con fixtures temporales para orden, deduplicación y reconciliación de metadatos, además de navegación B desde una carpeta vacía en Manual. La suite completa del workspace pasó en Windows con 134 pruebas; también pasaron fmt, Clippy con `-D warnings` y la compilación release offline bloqueada. Windows no compila ni ejecuta el backend Linux de eliminación, así que la autoridad sigue siendo el workflow Linux/ARM64 y la prueba física.
 - El analizador se incrementó a `0.1.0-alpha.6`, y Manager continúa en `0.1.0-alpha.1`. Se sincronizaron Cargo.lock, la prueba SemVer del Manager, el workflow ARM64, PROJECT.md y docs/MANAGER.md. RT-013 permanece abierta para validar después de esta corrección; no se encontró evidencia suficiente para añadir otro cambio de comportamiento.
 
+### Preparación de la publicación experimental Alpha 6
+
+- El commit candidato de Alpha 6 es `0f6b506bf594aac90b61746c461bc913f2ed2280`, con versión del analizador `0.1.0-alpha.6`. El worktree estaba limpio al comenzar la revisión de publicación.
+- El workflow existente `Publish RetroTree release` valida que tag y Cargo version coincidan, ejecuta el workflow ROCKNIX ARM64 y publica sus artefactos después de que el build termine correctamente. Se amplió para aceptar título y notas explícitas, exigir el título experimental correspondiente al tag y crear una pre-release publicada, no draft y no Latest.
+- El contrato revisado sin cambiar de rama corresponde a `manager/m2-online` en `6a350cc248f86a88722a994b58e2914d24e10f21`. Manager M2 detecta tags SemVer, requiere `retrotree-v<versión>-rocknix-arm64.tar.gz` y su checksum, verifica SHA-256 y exige manifest format 1 con plataforma `rocknix`, arquitectura `aarch64`, integración `rocknix-autostart-v1`, tres componentes de tamaño/hash verificados y lanzadores reconocidos. El empaquetador actual produce ese nombre y estructura. El TAR solo contiene los archivos permitidos por el verificador. Las distribuciones offline/online del Manager contienen las licencias y changelogs correspondientes.
+- La consulta remota de solo lectura confirmó que `main` apunta a `0f6b506bf594aac90b61746c461bc913f2ed2280`; `v0.1.0-alpha.6` no aparece entre sus tags y la API de Releases devolvió 404 para esa etiqueta. La publicación todavía no se ha iniciado. El workflow ARM64 deberá pasar antes de que GitHub cree la release.
+
 ### Diagnóstico del workflow ARM64 de Alpha 5
 
 - La salida compartida termina con el informe y dependencias del analizador. La validación del Manager ocurría después y su salida se redirigía a un archivo sin imprimirse al fallar, por lo que el log no identificaba si se detenía en la ABI del Manager o en una comprobación posterior.

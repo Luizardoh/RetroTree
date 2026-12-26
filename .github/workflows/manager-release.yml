@@ -6,6 +6,14 @@ on:
         description: Existing version tag, e.g. v0.1.0-alpha.1
         required: true
         type: string
+      title:
+        description: Release title
+        required: true
+        type: string
+      notes:
+        description: Release notes in Markdown
+        required: true
+        type: string
       confirmation:
         description: Type PUBLICAR to authorize publication
         required: true
@@ -23,12 +31,20 @@ jobs:
       - name: Verify existing tag and analyzer version
         env:
           TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          NOTES: ${{ inputs.notes }}
         run: |
           python3 - <<'PY'
           import os, tomllib
           version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
           if os.environ["TAG"] != "v" + version:
               raise SystemExit("Tag does not match analyzer version")
+          if "-" in version:
+              expected = f"RetroTree {version} — Experimental"
+              if os.environ["TITLE"] != expected:
+                  raise SystemExit(f"Pre-release title must be '{expected}'")
+          if not os.environ["NOTES"].strip():
+              raise SystemExit("Release notes must not be empty")
           PY
   build:
     needs: validate
@@ -52,7 +68,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          NOTES: ${{ inputs.notes }}
         run: |
-          args=(--verify-tag --title "$TAG" --generate-notes)
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
+          args=(--verify-tag --title "$TITLE" --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false --latest=false)
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$TAG" distribution/* "${args[@]}"
