@@ -35,7 +35,7 @@ impl Drop for Fixture {
         std::fs::remove_dir_all(resolved).unwrap();
     }
 }
-fn bundle(version: &str) -> (Version, Vec<u8>, Vec<u8>) {
+pub(crate) fn bundle(version: &str) -> (Version, Vec<u8>, Vec<u8>) {
     let v = Version::parse(version).unwrap();
     let mut elf = vec![0u8; 64];
     elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
@@ -260,4 +260,14 @@ fn symlinks_and_hardlinks_cannot_be_deleted() {
     symlink(&target, &p.id).unwrap();
     assert!(store.delete(&p, || Ok(())).is_err());
     assert_eq!(std::fs::read(target).unwrap(), b"keep");
+}
+
+#[test]
+fn insufficient_space_is_reported() {
+    assert!(require_space(1024, 1024).is_ok());
+    assert!(
+        require_space(1023, 1024)
+            .unwrap_err()
+            .contains("Espacio insuficiente")
+    );
 }

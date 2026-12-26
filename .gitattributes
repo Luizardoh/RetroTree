@@ -2,3 +2,5 @@
 packaging/rocknix/090-retrotree text eol=lf
 *.py text eol=lf
 *.yml text eol=lf
+
+manager/src/platform/fixtures/090-retrotree-manual-v1 text eol=lf

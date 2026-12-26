@@ -68,7 +68,27 @@ struct Area {
 const RESOLVE: rustix::fs::ResolveFlags = rustix::fs::ResolveFlags::BENEATH
     .union(rustix::fs::ResolveFlags::NO_SYMLINKS)
     .union(rustix::fs::ResolveFlags::NO_XDEV);
+#[cfg(any(target_os = "linux", test))]
+fn require_space(available: u64, needed: u64) -> Result<()> {
+    if available < needed {
+        Err(format!(
+            "Espacio insuficiente para el paquete: {needed} bytes necesarios, {available} disponibles"
+        ))
+    } else {
+        Ok(())
+    }
+}
 impl Area {
+    #[cfg(target_os = "linux")]
+    fn check_space(&self, needed: u64) -> Result<()> {
+        let stat = rustix::fs::fstatvfs(&self.fd)
+            .map_err(|e| format!("No se pudo comprobar el espacio: {e}"))?;
+        require_space(stat.f_bavail.saturating_mul(stat.f_frsize), needed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn check_space(&self, _needed: u64) -> Result<()> {
+        Ok(())
+    }
     fn open(base: &Path, create: bool) -> Result<Option<Self>> {
         let path = base.join("packages");
         #[cfg(target_os = "linux")]
@@ -589,6 +609,9 @@ impl Store {
         if total.is_some_and(|n| n > archive::MAX_COMPRESSED) {
             return Err("Descarga demasiado grande".into());
         }
+        // The temporary stream and the published package coexist on this volume.
+        const MARGIN: u64 = 1024 * 1024;
+        a.check_space(total.unwrap_or(0).saturating_mul(2).saturating_add(MARGIN))?;
         let name = archive::package_name(v);
         let p = self.package(v);
         let created = now();
@@ -613,6 +636,11 @@ impl Store {
             let mut f = a.open_file(&part, 1)?.ok_or("Temporal ausente")?;
             created_part = true;
             let mut count = 0u64;
+            report(Progress {
+                stage: Stage::Downloading,
+                bytes: 0,
+                total,
+            });
             let mut buf = [0u8; 32768];
             loop {
                 c.check()?;
@@ -620,7 +648,14 @@ impl Store {
                 if n == 0 {
                     break;
                 }
+                let previous = count;
                 count += n as u64;
+                if previous / MARGIN != count / MARGIN {
+                    let remaining = total.map_or(count.saturating_add(MARGIN), |size| {
+                        size.saturating_mul(2).saturating_sub(count)
+                    });
+                    a.check_space(remaining.saturating_add(MARGIN))?;
+                }
                 if count > archive::MAX_COMPRESSED {
                     return Err("Descarga demasiado grande".into());
                 }
@@ -666,4 +701,4 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
