@@ -10,6 +10,51 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
+fn delete_reconciliation_paths(targets: &[PathBuf]) -> Vec<PathBuf> {
+    let mut parents = HashSet::new();
+    for target in targets {
+        let parent = target
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .to_owned();
+        parents.insert(parent.clone());
+        if let Some(grandparent) = parent.parent() {
+            parents.insert(grandparent.to_owned());
+        }
+    }
+    let mut paths: Vec<_> = parents.into_iter().collect();
+    paths.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    paths
+}
+
+fn reload_after_reconciliation_error(
+    session: &mut Option<Session>,
+    root: &std::path::Path,
+    cache_dir: &std::path::Path,
+    stale_path: &std::path::Path,
+    progress: &Mutex<ScanProgress>,
+) -> Result<(), String> {
+    *session = Some(
+        cache::open(root, cache_dir, false, &AtomicBool::new(false), progress)
+            .map_err(|error| format!("No se pudo recargar la caché: {error}"))?,
+    );
+    session
+        .as_mut()
+        .expect("session was just reloaded")
+        .mark_stale(stale_path)
+        .map_err(|error| {
+            format!(
+                "La rama {} puede seguir desactualizada: {error}",
+                stale_path.display()
+            )
+        })
+}
+
 pub enum Job {
     Open(PathBuf, bool),
     Update(PathBuf, bool),
@@ -133,20 +178,14 @@ impl Worker {
                             ));
                         }
                         let adapter = storage::open_root(&active.scope.logical_root)?;
-                        let mut parents = Vec::new();
+                        let mut attempted_targets = Vec::new();
                         let mut directories = Vec::new();
                         for target in targets {
                             if c.load(Ordering::Acquire) {
                                 operation_cancelled = true;
                                 break;
                             }
-                            parents.push(
-                                target
-                                    .path
-                                    .parent()
-                                    .unwrap_or_else(|| std::path::Path::new(""))
-                                    .to_owned(),
-                            );
+                            attempted_targets.push(target.path.clone());
                             if target.kind == retrotree::storage::EntryKind::Directory {
                                 directories.push(target.path.clone());
                             }
@@ -170,6 +209,33 @@ impl Worker {
                                 Err(error) => operation_errors.push(format!("{label}: {error}")),
                             }
                         }
+                        let parents = delete_reconciliation_paths(&attempted_targets);
+                        for parent in parents {
+                            let update_cancel = AtomicBool::new(false);
+                            let update = session
+                                .as_mut()
+                                .ok_or_else(|| std::io::Error::other("sin índice"))?
+                                .update(&parent, false, &update_cancel, &p);
+                            if let Err(error) = update {
+                                operation_errors.push(format!(
+                                    "No se pudo reconciliar {}: {error}",
+                                    parent.display()
+                                ));
+                                let root = session.as_ref().map(|s| s.scope.logical_root.clone());
+                                drop(session.take());
+                                if let Some(root) = root
+                                    && let Err(recovery_error) = reload_after_reconciliation_error(
+                                        &mut session,
+                                        &root,
+                                        &dir,
+                                        &parent,
+                                        &p,
+                                    )
+                                {
+                                    operation_errors.push(recovery_error);
+                                }
+                            }
+                        }
                         directories.sort();
                         directories.dedup();
                         for directory in directories {
@@ -186,48 +252,18 @@ impl Worker {
                                     "No se pudo reconciliar {}: {error}",
                                     directory.display()
                                 ));
-                                if let Some(active) = session.as_mut()
-                                    && let Err(stale_error) = active.mark_stale(&directory)
-                                {
-                                    operation_errors.push(format!(
-                                        "La rama {} puede seguir desactualizada: {stale_error}",
-                                        directory.display()
-                                    ));
-                                }
-                            }
-                        }
-                        let mut seen = HashSet::new();
-                        parents.retain(|path| seen.insert(path.clone()));
-                        for parent in parents {
-                            let update_cancel = AtomicBool::new(false);
-                            let update = session
-                                .as_mut()
-                                .ok_or_else(|| std::io::Error::other("sin índice"))?
-                                .update(&parent, false, &update_cancel, &p);
-                            if let Err(error) = update {
-                                operation_errors.push(format!(
-                                    "No se pudo reconciliar {}: {error}",
-                                    parent.display()
-                                ));
                                 let root = session.as_ref().map(|s| s.scope.logical_root.clone());
                                 drop(session.take());
-                                if let Some(root) = root {
-                                    session = cache::open(
+                                if let Some(root) = root
+                                    && let Err(recovery_error) = reload_after_reconciliation_error(
+                                        &mut session,
                                         &root,
                                         &dir,
-                                        false,
-                                        &AtomicBool::new(false),
+                                        &directory,
                                         &p,
                                     )
-                                    .ok();
-                                }
-                                if let Some(active) = session.as_mut()
-                                    && let Err(stale_error) = active.mark_stale(&parent)
                                 {
-                                    operation_errors.push(format!(
-                                        "La rama {} puede seguir desactualizada: {stale_error}",
-                                        parent.display()
-                                    ));
+                                    operation_errors.push(recovery_error);
                                 }
                             }
                         }
@@ -302,11 +338,99 @@ impl Worker {
         latest
     }
 }
+
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temporary_directory(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "retrotree-worker-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn delete_reconciliation_includes_parent_edges_in_shallow_first_order() {
+        let targets = vec![
+            PathBuf::from("library/a/file.rom"),
+            PathBuf::from("library/b"),
+        ];
+
+        assert_eq!(
+            delete_reconciliation_paths(&targets),
+            vec![
+                PathBuf::new(),
+                PathBuf::from("library"),
+                PathBuf::from("library/a")
+            ]
+        );
+    }
+
+    #[test]
+    fn deletion_reconciliation_refreshes_parent_entry_metadata_before_child_listing() {
+        let base = temporary_directory("delete-reconcile");
+        let root = base.join("root");
+        let cache_dir = base.join("cache");
+        let child = root.join("library").join("dir");
+        fs::create_dir_all(&child).unwrap();
+        let file = child.join("item.rom");
+        fs::write(&file, b"fixture").unwrap();
+
+        let mut session = cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &AtomicBool::new(false),
+            &Mutex::default(),
+        )
+        .unwrap();
+        let child_path = PathBuf::from("library/dir");
+        let child_id = session.index.find(&child_path).unwrap();
+        let old_stamp = session.index.nodes()[child_id as usize].modified_ns;
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::remove_file(file).unwrap();
+        let target = PathBuf::from("library/dir/item.rom");
+        let progress = Mutex::default();
+        for path in delete_reconciliation_paths(&[target]) {
+            session
+                .update(&path, false, &AtomicBool::new(false), &progress)
+                .unwrap();
+        }
+
+        let child_id = session.index.find(&child_path).unwrap();
+        let cached_stamp = session.index.nodes()[child_id as usize].modified_ns;
+        let adapter = storage::open_root(&root).unwrap();
+        let mut listing = adapter
+            .open_directory(std::path::Path::new("library"))
+            .unwrap();
+        let actual_stamp = listing
+            .next_entry()
+            .unwrap()
+            .expect("fixture child directory remains")
+            .modified_ns;
+        assert_ne!(
+            old_stamp, actual_stamp,
+            "fixture must change directory metadata"
+        );
+        assert_eq!(cached_stamp, actual_stamp);
+        assert!(session.index.nodes()[child_id as usize].complete);
     }
 }

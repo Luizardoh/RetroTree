@@ -34,7 +34,11 @@ La UI conserva una vista `Arc<Index>` mientras el worker único reconcilia y per
 
 ### Alpha 5 — agrupaciones vacías y fluidez de lista
 
-Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización visible durante repetición de navegación RT-005. La versión del analizador pasa a `0.1.0-alpha.5`; Manager conserva `0.1.0-alpha.1`. El usuario confirmó la finalización satisfactoria de las pruebas funcionales de Alpha 5 en XF40H. La estabilización continúa con las incidencias abiertas en BUGS.md, que conservan su estado y validación particulares. La validación Linux/ARM64 y las pruebas físicas específicas pendientes siguen diferenciadas de ese cierre funcional.
+Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización visible durante repetición de navegación RT-005. La versión del analizador fue `0.1.0-alpha.5`; Manager conserva `0.1.0-alpha.1`. El usuario confirmó la finalización satisfactoria de las pruebas funcionales de Alpha 5 en XF40H. La estabilización continúa con las incidencias abiertas en BUGS.md, que conservan su estado y validación particulares. La validación Linux/ARM64 y las pruebas físicas específicas pendientes siguen diferenciadas de ese cierre funcional.
+
+### Alpha 6 — reconciliación segura tras eliminación
+
+Alpha 6 corrige RT-009: el worker refresca en orden los directorios padre afectados antes de volver a reconciliar directorios objetivo que aún existen. Una prueba automatizada usa un fixture temporal y comprueba que la observación del directorio hijo coincide con el sistema de archivos después de una eliminación. La versión del analizador es `0.1.0-alpha.6`; Manager permanece en `0.1.0-alpha.1`. La validación Linux/ARM64 y física en XF40H sigue pendiente. RT-013 se mantiene abierta porque todavía no se ha reproducido un fallo independiente de navegación una vez terminada la reconciliación.
 
 ### Estabilización previa a Beta 1
 

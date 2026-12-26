@@ -2944,6 +2944,7 @@ mod tests {
         let id = index.find(Path::new("empty.rom")).unwrap();
         let mut app = App::new(None, None, 640, 480);
         app.mode = Mode::Manual;
+        app.browser.tab = Tab::Map;
         app.session = Some(session);
         app.browser.focus = Some(Target::Empty(vec![id]));
         app.context();
@@ -2995,6 +2996,58 @@ mod tests {
         assert!(app.browser.back());
         assert!(!app.browser.location.empty_group);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn back_from_reconciled_empty_directory_works_without_worker_in_manual_mode() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "retrotree-empty-back-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = base.join("root");
+        let cache_dir = base.join("cache");
+        let child = root.join("empty");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("item.rom"), b"fixture").unwrap();
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let child_id = session.index.find(Path::new("empty")).unwrap();
+        let mut app = App::new(None, None, 640, 480);
+        app.mode = Mode::Manual;
+        app.browser.tab = Tab::Map;
+        app.session = Some(session);
+        assert!(
+            app.browser
+                .enter(&app.session.as_ref().unwrap().index, Target::Node(child_id))
+        );
+
+        fs::remove_file(child.join("item.rom")).unwrap();
+        app.session
+            .as_mut()
+            .unwrap()
+            .update(
+                Path::new("empty"),
+                false,
+                &std::sync::atomic::AtomicBool::new(false),
+                &std::sync::Mutex::default(),
+            )
+            .unwrap();
+        app.dirty = true;
+        app.action(Action::B);
+
+        assert!(app.browser.location.path.as_os_str().is_empty());
+        assert!(app.worker.is_none());
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

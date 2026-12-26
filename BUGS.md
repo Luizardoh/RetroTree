@@ -344,16 +344,16 @@ Reducción de la legibilidad y desaprovechamiento de superficie gráfica, especi
 Mejora candidata para Alpha 8. La decisión de bloqueo de Beta 1 depende de la legibilidad efectiva en las resoluciones objetivo; no queda clasificada como bloqueante solo por ser una mejora visual.
 
 
-### RT-009 — Diagnóstico insuficiente ante discrepancias de metadatos durante la eliminación segura
+### RT-009 — Metadatos obsoletos en la reconciliación posterior a eliminación
 
 - **Componente** Analizador / Eliminación segura / Reconciliación del índice
 - **Tipo** Usabilidad / Diagnóstico funcional
 - **Prioridad** Alta tras auditoría de coherencia del índice
-- **Estado** Pendiente
+- **Estado** Corrección implementada en Alpha 6; validación Linux/ARM64 y física pendiente
 - **Detectado en** 0.1.0-alpha.5
-- **Versión de resolución** Pendiente
+- **Versión de resolución** 0.1.0-alpha.6
 - **Beta 1** Bloqueante hasta corregir y validar la reconciliación de eliminaciones propias
-- **Alpha 6** Objetivo propuesto
+- **Pruebas automatizadas** La reconciliación localizada con fixture temporal pasa en Windows; no ejecuta el backend Linux de borrado
 
 #### Comportamiento observado
 
@@ -361,18 +361,11 @@ Durante las pruebas físicas en XF40H, con el modo de escaneo Manual activo, se 
 
 La operación fue rechazada con el mensaje técnico `target changed since index observation`. Después de ejecutar manualmente «Reescanear directorio», la eliminación se completó correctamente.
 
-#### Propuesta de resolución
+#### Causa identificada y corrección
 
-Mejorar el diagnóstico cuando una operación destructiva sea rechazada por discrepancias entre los metadatos observados y el estado actual del sistema de archivos.
+Después de borrar dentro de un directorio, el worker actualizaba el listado del directorio afectado, pero no refrescaba primero la entrada de ese directorio almacenada por su padre. La marca de modificación quedaba obsoleta y una eliminación consecutiva rechazaba de forma segura el objetivo.
 
-- Detectar el modo de escaneo activo.
-- Presentar mensajes comprensibles que expliquen el bloqueo por seguridad e indiquen la acción correctiva.
-- Adaptar el mensaje para archivos individuales y para los modos Inteligente y Completo.
-- Conservar el diagnóstico técnico original para depuración.
-
-Mensaje propuesto para el modo Manual
-
-> Eliminación bloqueada por seguridad. El directorio ha cambiado desde su última indexación. El modo de escaneo Manual está activo. Reescanea el directorio antes de intentar eliminarlo nuevamente.
+La reconciliación ahora actualiza en orden superficial los directorios padre afectados y después vuelve a recorrer de forma localizada los directorios objetivo que aún existen. Así se refrescan las marcas de cada borde padre-hijo y las ramas parciales pueden quedar completas. Se conservan las comprobaciones destructivas existentes.
 
 #### Auditoría adicional
 
@@ -384,9 +377,9 @@ El modo Manual debe desactivar las verificaciones automáticas y permitir la act
 
 - Mantener intactas las garantías de seguridad de eliminación.
 - Conservar las comprobaciones de identidad y metadatos.
-- Diferenciar las discrepancias externas de posibles inconsistencias introducidas por operaciones internas.
-- Proporcionar mensajes contextualizados según el modo de escaneo.
-- Indicar una acción correctiva clara.
+- Refrescar después de una eliminación los metadatos de los directorios padre y sus entradas descendientes afectadas.
+- Conservar el rechazo seguro ante cambios concurrentes o discrepancias no atribuibles a la operación propia.
+- Cubrir eliminaciones consecutivas, eliminaciones parciales y persistencia del índice.
 - No iniciar automáticamente un escaneo en modo Manual sin autorización del usuario.
 - Contemplar la futura internacionalización de los mensajes.
 
@@ -528,7 +521,7 @@ No se modificó el límite ni se midió el rendimiento de estas alternativas en 
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
-- **Alpha 6** Validar junto con RT-009; corregir solo si la prueba aislada confirma un defecto independiente
+- **Alpha 6** Caso automatizado Manual y sin worker pasa; validación Smart/Completo y física pendientes
 
 #### Comportamiento observado
 

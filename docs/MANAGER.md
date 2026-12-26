@@ -1,16 +1,16 @@
 # RetroTree Manager
 
-## Versiones independientes y paquete alpha.5
+## Versiones independientes y paquete alpha.6
 
-RetroTree analizador se incrementa a `0.1.0-alpha.5`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
+RetroTree analizador se incrementa a `0.1.0-alpha.6`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
 
-El workflow Experimental ROCKNIX ARM64 comprobará estas dos versiones, verificará el checksum de `retrotree-v0.1.0-alpha.5-rocknix-arm64.tar.gz` y confirmará que el ZIP offline del Manager contiene el tarball y el checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
+El workflow Experimental ROCKNIX ARM64 comprobará estas dos versiones, verificará el checksum de `retrotree-v0.1.0-alpha.6-rocknix-arm64.tar.gz` y confirmará que el ZIP offline del Manager contiene el tarball y el checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
 
 ## Validación física offline alpha.1 → alpha.2
 
-El usuario confirmó que RetroTree Manager `0.1.0-alpha.1` actualizó la instalación existente del analizador de alpha.1 a alpha.2 mediante un paquete local offline. La actualización terminó sin incidencias y no requirió desinstalación previa. Esto valida esa transición física concreta, no la futura alpha.2 → alpha.5 ni las actualizaciones online de M2.
+El usuario confirmó que RetroTree Manager `0.1.0-alpha.1` actualizó la instalación existente del analizador de alpha.1 a alpha.2 mediante un paquete local offline. La actualización terminó sin incidencias y no requirió desinstalación previa. Esto valida esa transición física concreta, no la futura alpha.2 → alpha.6 ni las actualizaciones online de M2.
 
-Para alpha.5 se mantiene la comparación SemVer normal y la prueba automatizada verifica que una instalación alpha.2 identifique alpha.5 como versión más reciente. Las notas independientes están en [RetroTree CHANGELOG](../CHANGELOG.md) y [Manager CHANGELOG](../manager/CHANGELOG.md). Los ZIP experimentales llevan copias externas de ambos changelogs, fuera del TAR instalable del analizador, cuyo manifiesto de archivos permanece sin cambios para compatibilidad con Manager alpha.1.
+Para alpha.6 se mantiene la comparación SemVer normal y la prueba automatizada verifica que una instalación alpha.2 identifique alpha.6 como versión más reciente. Las notas independientes están en [RetroTree CHANGELOG](../CHANGELOG.md) y [Manager CHANGELOG](../manager/CHANGELOG.md). Los ZIP experimentales llevan copias externas de ambos changelogs, fuera del TAR instalable del analizador, cuyo manifiesto de archivos permanece sin cambios para compatibilidad con Manager alpha.1.
 
 Mostrar las notas entre la versión instalada y la disponible queda como mejora futura. Debe cubrir las actualizaciones online de GitHub Releases y los paquetes locales, sin cambiar ahora el protocolo ni añadir dependencias de red.
 

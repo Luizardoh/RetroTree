@@ -9,6 +9,12 @@ Experimental alpha builds listed below were development artifacts and were not p
 ### Fixed
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
 
+## [0.1.0-alpha.6] - Experimental build prepared, not published
+
+### Fixed
+- Refresh affected parent-directory metadata before reconciling post-deletion child listings, preventing a later safe deletion from using stale index observations.
+- Keep analyzer and Manager versions independent. The offline Manager validation now recognizes analyzer alpha.6 as newer than alpha.2.
+
 ## [0.1.0-alpha.5] - Experimental build prepared, not published
 
 ### Changed
