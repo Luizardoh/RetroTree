@@ -402,3 +402,27 @@ fn cancellation_during_stream_removes_owned_temporaries() {
         .collect();
     assert!(names.iter().all(|n| n == ".retrotree-packages.lock"));
 }
+
+#[test]
+fn cancellation_interrupts_waiting_for_http_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let cancel = Cancellation::default();
+    let signal = cancel.clone();
+    let (release, wait) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (_stream, _) = listener.accept().unwrap();
+        signal.cancel();
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    });
+    let error = list_from(
+        &http(Duration::from_secs(3)),
+        &base,
+        &Channel::Alpha,
+        &cancel,
+    )
+    .unwrap_err();
+    let _ = release.send(());
+    server.join().unwrap();
+    assert!(error.contains("cancelada"), "{error}");
+}

@@ -105,6 +105,7 @@ struct App {
     progress: Arc<Mutex<Option<Progress>>>,
     started: std::time::Instant,
     active_package: Option<String>,
+    quit_requested: bool,
     demo: bool,
     settings_dir: Option<std::path::PathBuf>,
 }
@@ -145,6 +146,7 @@ impl App {
             progress: Arc::new(Mutex::new(None)),
             started: std::time::Instant::now(),
             active_package: None,
+            quit_requested: false,
             demo,
             settings_dir: settings_dir.clone(),
         };
@@ -1407,10 +1409,17 @@ fn run() -> Result<()> {
     let mut navigation = NavigationEdges::default();
     loop {
         app.poll();
+        if app.quit_requested && app.pending.is_none() {
+            return Ok(());
+        }
         for event in events.poll_iter() {
             let input = match event {
                 Event::Quit { .. } => {
-                    if app.critical.load(Ordering::Relaxed) {
+                    if app.pending.is_some() {
+                        app.quit_requested = true;
+                        if !app.critical.load(Ordering::Relaxed) {
+                            app.cancel.cancel();
+                        }
                         continue;
                     }
                     return Ok(());
