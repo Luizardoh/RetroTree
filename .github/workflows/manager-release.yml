@@ -72,6 +72,11 @@ jobs:
           NOTES: ${{ inputs.notes }}
         run: |
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
+          VERSION="${TAG#v}"
+          PACKAGE="distribution/retrotree-v${VERSION}-rocknix-arm64.tar.gz"
+          CHECKSUM="${PACKAGE}.sha256"
+          test -f "$PACKAGE" || { echo "Missing analyzer package: $PACKAGE" >&2; exit 1; }
+          test -f "$CHECKSUM" || { echo "Missing analyzer checksum: $CHECKSUM" >&2; exit 1; }
           args=(--verify-tag --title "$TITLE" --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false --latest=false)
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$TAG" distribution/* "${args[@]}"
+          gh release create "$TAG" "$PACKAGE" "$CHECKSUM" "${args[@]}"
