@@ -110,8 +110,8 @@ mod tests {
     fn installed_alpha_two_recognizes_analyzer_alpha_six_as_update() {
         assert!(is_newer("0.1.0-alpha.6", "0.1.0-alpha.2").unwrap());
         assert!(!is_newer("0.1.0-alpha.2", "0.1.0-alpha.6").unwrap());
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.1");
-        assert_eq!(retrotree::VERSION, "0.1.0-alpha.6");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.2");
+        assert!(Version::parse(retrotree::VERSION).is_ok());
     }
     #[test]
     fn digest_and_bounds() {

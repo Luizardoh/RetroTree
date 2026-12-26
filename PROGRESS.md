@@ -474,3 +474,13 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La selección múltiple quedó corregida funcionalmente en Alpha 3: X selecciona o deselecciona de inmediato, sin activar antes un modo; la selección persiste entre directorios. SELECT limpia la selección global.
 - Se considera completada la validación funcional básica de fase 5 para estos escenarios. No equivale a una certificación exhaustiva frente a cortes de energía, cambios concurrentes u otras condiciones excepcionales. No se afirma haber hecho una prueba aislada de persistencia de caché en modo Manual.
 - Siguen separadas como pendientes de fase 5.1: RT-001, atajo START + SELECT; RT-002, organización del menú de modos de escaneo; RT-003, representación de elementos vacíos en el treemap; RT-004, bloqueo de navegación durante verificaciones automáticas de Smart. Véase `BUGS.md`.
+
+
+### RetroTree Manager — M2 en línea, validación automatizada en Windows
+
+- Trabajo aislado en manager/m2-online, basado en 0f6b506. Manager 0.1.0-alpha.2 experimental; la versión del Analizador se conserva.
+- Se completaron la paginación de GitHub Releases, selección SemVer por canal, confirmación de descarga, progreso y cancelación, y comprobación de espacio del almacén en Linux. Se reutilizan la validación y las transacciones M1.
+- Se probaron respuestas HTTP simuladas, errores de red y cuota, timeout, cancelación, checksum, interrupción, reutilización y un flujo de instalación/actualización con instalador en memoria. No se instalaron archivos reales del Analizador en Windows.
+- En Windows pasaron cargo fmt --all -- --check, Clippy del workspace con -D warnings, pruebas de todos los targets (143, incluidas 57 del Manager), build debug y release con --offline --locked. El smoke SDL de demostración 720×720 con driver dummy terminó correctamente.
+- Se conserva la validación física M2 pendiente en XF40H. Faltan compilación y ABI ARM64 nativas, prueba de red real, instalación y recuperación en hardware. El chequeo de espacio del almacén solo está activo en Linux.
+- No se añadieron dependencias. Cargo.lock y la comprobación de versión del workflow reflejan únicamente la nueva versión del Manager. No se hizo push, publicación ni integración con la rama principal. Véase docs/MANAGER.md para auditoría, riesgos y procedimiento.

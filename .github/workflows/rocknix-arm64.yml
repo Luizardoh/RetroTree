@@ -153,7 +153,7 @@ jobs:
           fi
           package="retrotree-v${analyzer_version}-rocknix-arm64.tar.gz"
           require_equal "RetroTree analyzer Cargo version" "$analyzer_version" "0.1.0-alpha.6"
-          require_equal "RetroTree Manager Cargo version" "$manager_version" "0.1.0-alpha.1"
+          require_equal "RetroTree Manager Cargo version" "$manager_version" "0.1.0-alpha.2"
           require_file "target/manager-distribution/${package}" "RetroTree analyzer package"
           require_file "target/manager-distribution/${package}.sha256" "RetroTree analyzer checksum"
           if ! (cd target/manager-distribution && sha256sum -c "${package}.sha256"); then

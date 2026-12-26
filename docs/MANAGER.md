@@ -1,6 +1,6 @@
 # RetroTree Manager
 
-## Versiones independientes y paquete alpha.6
+## Registro anterior — versiones independientes y paquete alpha.6
 
 RetroTree analizador se incrementa a `0.1.0-alpha.6`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
 
@@ -123,3 +123,40 @@ La corrección visual M1.1 pertenece a RetroTree (la herramienta): corrige su co
 El usuario confirma que en XF40H funcionan la cancelación de borrado, la eliminación individual de archivos y la eliminación recursiva de carpetas. La eliminación múltiple continúa pendiente de prueba física. La sesión de hardware no valida las garantías de interrupción y recuperación ni el borrado en más casos de borde.
 
 Está prevista una mejora futura para mostrar las notas entre la versión instalada y la disponible antes de confirmar una actualización. Debe contemplar Releases online y paquetes locales. No forma parte de esta fase ni modifica el protocolo existente.
+
+
+## M2 — instalación y actualización en línea (alpha.2 experimental)
+
+La versión fuente independiente del Manager pasa a 0.1.0-alpha.2 por la incorporación del flujo en línea. No se ha publicado una release ni se ha cambiado la versión del Analizador. La aceptación física de M2 continúa pendiente.
+
+### Auditoría y alcance
+
+| Componente | Estado inicial | Resultado en esta rama |
+|---|---|---|
+| TLS y HTTP | Cliente reqwest con rustls existente | HTTPS obligatorio, redirecciones limitadas a dominios de GitHub, límites de tiempo y respuesta, errores HTTP y de cuota explícitos |
+| Releases y canales | Consulta inicial sin paginación completa | Paginación acotada, filtrado de drafts y activos requeridos, selección SemVer Alpha/Beta/Stable |
+| Descarga | Almacenamiento local y verificación existentes | Confirmación previa, progreso real cuando hay longitud, velocidad media, estimación condicionada y cancelación durante esperas de red |
+| Integridad e instalación | Validación TAR, manifiesto y transacciones M1 | Se reutilizan sin cambiar destinos ni reglas de recuperación; se comprueba espacio del almacén en Linux |
+| Gestión local | Reutilización, retención y limpieza existentes | Se conserva el flujo offline y se verifica antes de reutilizar; un paquete local corrupto bloquea la operación y no se sobrescribe |
+| Plataforma | Backend Linux pendiente de validación adicional | Pruebas simuladas en Windows; compilación ARM64, ABI y validación física pendientes |
+
+La conexión se habilita en Configuración. El canal Alpha admite alpha, beta, rc y estables. Beta admite beta, rc y estables. Stable admite estables. La acción Actualizar solo elige versiones estrictamente posteriores; una versión anterior elegida en la lista requiere confirmación explícita. Una consulta fallida se comunica como error y nunca como ausencia de actualizaciones.
+
+Los metadatos se consultan en las releases públicas de Luizardoh/RetroTree. Los activos requeridos son retrotree-v<VERSION>-rocknix-arm64.tar.gz y el mismo nombre con .sha256. El identificador de versión procede de un tag v<VERSION> válido. La compatibilidad efectiva del manifiesto y del ejecutable se comprueba antes de instalar. SHA-256 detecta alteraciones respecto al checksum recibido y no constituye una firma digital del publicador. Un compromiso de la cuenta o de los activos publicados queda fuera de esta garantía.
+
+Las operaciones de red y almacenamiento se ejecutan fuera del hilo SDL. La cancelación interrumpe la espera del consumidor y limpia los temporales propios cuando es posible. Un pedido HTTP subyacente puede seguir vivo hasta su timeout de 45 s; no escribe archivos tras abandonar el consumidor. Las transacciones de instalación no se cancelan a mitad de una escritura crítica. En Windows la instalación real sigue deshabilitada. En plataformas distintas de Linux no se comprueba espacio libre antes de descargar; los errores de escritura se propagan.
+
+### Validación física en XF40H
+
+1. Generar y verificar el paquete ARM64 mediante Experimental ROCKNIX ARM64. Instalar el Manager experimental desde Ports y comprobar su versión, pantalla y controles.
+2. Con una copia de seguridad de los datos y una release Alpha compatible publicada por autorización del propietario, habilitar conexión y canal Alpha. Comprobar la lista de versiones y cancelar una descarga antes de confirmar la instalación.
+3. En una instalación limpia autorizada, confirmar la descarga e instalación inicial. Comprobar el arranque del Analizador y la conservación de caché y preferencias cuando existan.
+4. Con una versión anterior instalada, actualizar a una Alpha posterior. Comprobar versión, lanzador y datos conservados. Repetir la operación sin una versión más reciente.
+5. Desconectar la red y verificar el error de consulta; deshabilitar conexión y comprobar instalación desde un paquete local. Probar también reutilización sin transferencia, canales y cancelación con el mando.
+6. Comprobar recuperación tras una interrupción controlada en un dispositivo de prueba y revisar que la versión previa se conserva. Las pruebas de fallo de energía real requieren un procedimiento separado y copia de seguridad.
+
+La primera release utilizable debe publicar el tag v<VERSION> del Analizador, el TAR.GZ y su SHA-256 con el nombre exacto, manifiesto rocknix/aarch64 compatible y ABI verificada. Debe ser una release publicada, no draft ni artefacto temporal de Actions. Una pre-release Alpha válida es visible en el canal Alpha. No se ha creado ni publicado ninguna release desde esta rama.
+
+### Integración y distribución
+
+Los ZIP offline y online siguen generándose mediante scripts/package-manager.py y el workflow ARM64 existente. El ZIP offline incluye el paquete local; el online lo omite. El cambio compartido del workflow ajusta únicamente la comprobación de versión del Manager. Cargo.lock registra su versión independiente y no añade dependencias. Al integrar, revisar los cambios de Cargo.lock y del workflow junto a los de la rama principal, y conservar la versión del Analizador decidida allí. Aplicar los commits de esta rama en orden mediante cherry-pick en una rama de integración cuando se autorice, resolver conflictos y repetir Code Validation y la compilación ARM64 nativa. No se ha realizado esa integración.

@@ -9,6 +9,17 @@ The listed version is the Manager's independent version. Its experimental alpha 
 ### Changed
 - Include independent analyzer and Manager changelogs in packaged Manager distributions, outside the analyzer TAR payload.
 
+
+## [0.1.0-alpha.2] - Experimental, sin publicar
+
+### Added
+- Online release pagination, channel filtering, explicit download confirmation and progress reporting.
+- Cancellable network waits, bounded responses and Linux package storage space checks.
+
+### Changed
+- Prefer verified local packages and prevent automatic downgrades.
+- Preserve LF bytes in the manual installation fixture on Windows.
+
 ## [0.1.0-alpha.1] - Experimental build, date not recorded
 
 ### Added
