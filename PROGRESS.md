@@ -1,6 +1,13 @@
 # RetroTree — progreso y registro de decisiones
 
 Fecha de inicialización documental: 20-12-2026.
+### Cierre funcional de Alpha 5 en XF40H
+
+- El usuario confirma que las pruebas funcionales de RetroTree `0.1.0-alpha.5` en XF40H finalizaron satisfactoriamente. Esto cierra la ronda funcional informada, sin convertir cada incidencia observada en una incidencia resuelta.
+- Permanecen registradas para estabilización RT-001–RT-005, RT-006–RT-014, con estados individuales conservados en BUGS.md. Entre los casos observados están discrepancias de metadatos al borrar, límites de navegación, contexto de submenús y mejoras geométricas de treemap/etiquetas.
+- La petición de eliminar 250 archivos fue rechazada antes de iniciar el borrado por el límite actual de 128 objetivos normalizados. No se presenta como una eliminación iniciada ni como evidencia de que falte progreso durante una operación real.
+- La validación funcional de Alpha 5 no acredita por sí sola todas las combinaciones excepcionales ni cierra las comprobaciones pendientes de recuperación ante interrupciones o carreras. Los detalles de cada prueba y la prioridad de Beta 1 se mantienen separados de la auditoría técnica.
+
 ### Diagnóstico del workflow ARM64 de Alpha 5
 
 - La salida compartida termina con el informe y dependencias del analizador. La validación del Manager ocurría después y su salida se redirigía a un archivo sin imprimirse al fallar, por lo que el log no identificaba si se detenía en la ABI del Manager o en una comprobación posterior.

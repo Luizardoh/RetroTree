@@ -207,6 +207,7 @@ Permitir navegar de inmediato con el índice de caché mientras Smart comprueba 
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
 - **Beta 1** No bloqueante
+- **Alpha 6** Mejora candidata
 
 #### Comportamiento observado
 
@@ -216,6 +217,17 @@ Cuando todos los elementos de un directorio tienen tamaño cero, el área princi
 
 Evaluar el uso del área disponible para presentar la agrupación de elementos vacíos, sin asignar tamaños ficticios ni alterar las estadísticas de almacenamiento.
 
+#### Geometría orientada a la legibilidad
+
+Evaluar una cuadrícula uniforme de bloques preferentemente rectangulares y horizontales. Al representar elementos de 0 B existe libertad para distribuirlos visualmente sin asignarles tamaño de almacenamiento.
+
+- Aprovechar el área disponible y facilitar la lectura de nombres completos o multilínea.
+- Distribuir los elementos de forma regular y predecible.
+- Evitar deformaciones arbitrarias en las últimas filas o columnas.
+- Mantener la jerarquía real del sistema de archivos.
+- No asignar tamaños ficticios a los elementos de 0 B.
+
+Evaluar diferentes resoluciones, cantidades de elementos y longitudes de etiquetas antes de elegir la geometría.
 #### Criterios de aceptación
 
 - Mostrar la agrupación en el área disponible cuando todos los elementos tengan tamaño cero.
@@ -297,6 +309,17 @@ Con dos líneas habilitadas, usar la segunda únicamente cuando el nombre la nec
 
 Mantener las dimensiones exteriores del directorio y las proporciones relativas de almacenamiento de sus descendientes.
 
+#### Geometría orientada a la legibilidad
+
+Evaluar si el algoritmo Squarified Treemap puede favorecer rectángulos moderadamente alargados en horizontal cuando permitan etiquetas más legibles y un mejor uso del espacio. La optimización de la relación de aspecto debe considerar también la utilidad del treemap para navegar y explorar archivos.
+
+- Favorecer el espacio horizontal para las etiquetas.
+- Combinar esta estrategia con el texto multilínea para archivos y mantener la opción de hasta dos líneas para directorios.
+- Evitar rectángulos excesivamente estrechos o alargados que dificulten la navegación.
+- Preservar la proporcionalidad de las superficies respecto al tamaño real y los porcentajes representados.
+- Mantener la estabilidad geométrica y la navegación espacial con D-Pad y joystick.
+
+Evaluar la adaptación de los criterios de optimización existentes sin añadir complejidad o costes de procesamiento desproporcionados. Comparar distintas resoluciones, cantidades de elementos y longitudes de etiquetas antes de fijar relaciones de aspecto.
 #### Criterios de aceptación
 
 - Usar las métricas reales de la fuente para calcular el ajuste.
@@ -316,7 +339,253 @@ Mantener las dimensiones exteriores del directorio y las proporciones relativas 
 
 Reducción de la legibilidad y desaprovechamiento de superficie gráfica, especialmente en pantallas pequeñas y archivos con nombres largos. No hay evidencia de afectación a la integridad del índice ni a las estadísticas de almacenamiento.
 
-Se recomienda resolver esta incidencia antes de Beta 1.
+Mejora candidata para Alpha 6. Se recomienda resolver esta incidencia antes de Beta 1.
+
+
+### RT-009 — Diagnóstico insuficiente ante discrepancias de metadatos durante la eliminación segura
+
+- **Componente** Analizador / Eliminación segura / Reconciliación del índice
+- **Tipo** Usabilidad / Diagnóstico funcional
+- **Prioridad** Media, revisable tras la auditoría
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+
+#### Comportamiento observado
+
+Durante las pruebas físicas en XF40H, con el modo de escaneo Manual activo, se intentó eliminar el directorio vacío RetroTree_TEST_52/dir_10 después de eliminar previamente su contenido mediante RetroTree.
+
+La operación fue rechazada con el mensaje técnico `target changed since index observation`. Después de ejecutar manualmente «Reescanear directorio», la eliminación se completó correctamente.
+
+#### Propuesta de resolución
+
+Mejorar el diagnóstico cuando una operación destructiva sea rechazada por discrepancias entre los metadatos observados y el estado actual del sistema de archivos.
+
+- Detectar el modo de escaneo activo.
+- Presentar mensajes comprensibles que expliquen el bloqueo por seguridad e indiquen la acción correctiva.
+- Adaptar el mensaje para archivos individuales y para los modos Inteligente y Completo.
+- Conservar el diagnóstico técnico original para depuración.
+
+Mensaje propuesto para el modo Manual
+
+> Eliminación bloqueada por seguridad. El directorio ha cambiado desde su última indexación. El modo de escaneo Manual está activo. Reescanea el directorio antes de intentar eliminarlo nuevamente.
+
+#### Auditoría adicional
+
+Investigar si la eliminación realizada por RetroTree actualiza correctamente los metadatos de los directorios afectados durante la reconciliación posterior.
+
+El modo Manual debe desactivar las verificaciones automáticas y permitir la actualización del índice y sus metadatos tras operaciones de la propia aplicación. La presencia del modo Manual durante la reproducción no confirma que sea la causa raíz.
+
+#### Criterios de aceptación
+
+- Mantener intactas las garantías de seguridad de eliminación.
+- Conservar las comprobaciones de identidad y metadatos.
+- Diferenciar las discrepancias externas de posibles inconsistencias introducidas por operaciones internas.
+- Proporcionar mensajes contextualizados según el modo de escaneo.
+- Indicar una acción correctiva clara.
+- No iniciar automáticamente un escaneo en modo Manual sin autorización del usuario.
+- Contemplar la futura internacionalización de los mensajes.
+
+
+### RT-010 — Desplazamiento espacial incorrecto en los límites del treemap
+
+- **Componente** Analizador / Treemap / Navegación espacial
+- **Tipo** Defecto de comportamiento
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+Al alcanzar el extremo derecho del treemap y seguir pulsando derecha, el foco se desplaza a un elemento aparentemente inferior. El movimiento resulta incoherente con la dirección solicitada.
+
+#### Posible causa
+
+La búsqueda y puntuación de vecinos podría admitir candidatos fuera de la dirección solicitada, aplicar un mecanismo alternativo incorrecto o usar criterios geométricos insuficientemente restrictivos. Auditar antes de confirmar la causa.
+
+#### Comportamiento esperado
+
+Si no existe un vecino espacial válido en la dirección solicitada, mantener el foco en el elemento actual.
+
+#### Criterios de aceptación
+
+- Respetar las cuatro direcciones cardinales.
+- No desplazar el foco hacia una dirección incompatible con la entrada.
+- No aplicar navegación circular en Mapa.
+- Mantener el foco cuando no exista candidato válido.
+- Preservar la navegación entre nodos reales y agrupaciones virtuales.
+- No modificar la jerarquía de navegación.
+- Aplicar el mismo comportamiento al D-Pad y al joystick izquierdo.
+- Contemplar pulsaciones individuales y repetición sostenida.
+- Validar los cuatro extremos y distribuciones de geometría irregular.
+
+### RT-011 — Ausencia de navegación circular en la vista Lista
+
+- **Componente** Analizador / Lista / Navegación lineal
+- **Tipo** Mejora de usabilidad
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+La navegación vertical se detiene en el primer y último elemento de la lista.
+
+#### Propuesta de resolución
+
+Implementar navegación circular en Lista.
+
+- Desde el primer elemento, pulsar arriba para enfocar el último.
+- Desde el último elemento, pulsar abajo para enfocar el primero.
+
+#### Criterios de aceptación
+
+- Actualizar inmediatamente el scroll para mantener visible el elemento enfocado.
+- Aplicar el mismo comportamiento al D-Pad y al joystick izquierdo.
+- Mantener una respuesta visual fluida durante la repetición sostenida.
+- Contemplar listas vacías y listas con un solo elemento.
+- Respetar el orden actual y el contexto de navegación.
+- Conservar las selecciones al realizar el salto circular.
+- No reconstruir ni reordenar innecesariamente la lista al cambiar el foco.
+- No extender el comportamiento a Mapa ni a otros menús sin una decisión explícita.
+
+
+### RT-012 — Retroalimentación visual insuficiente durante operaciones de eliminación
+
+- **Componente** Analizador / Eliminación segura / Interfaz de progreso
+- **Tipo** Usabilidad / Estado de operaciones asíncronas
+- **Prioridad** Alta
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Alpha 6** Mejora candidata
+
+#### Comportamiento observado
+
+En XF40H se intentó eliminar una selección de 250 archivos de prueba. RetroTree rechazó la operación con «Elija como máximo 128 elementos por operación». La prueba no demuestra un bloqueo durante la eliminación ni una ausencia de progreso en una operación iniciada.
+
+La interfaz de progreso durante eliminaciones efectivamente iniciadas queda como mejora propuesta para Alpha 6. Su necesidad y alcance deben validarse con operaciones permitidas.
+
+#### Impacto potencial
+
+Sin información suficiente durante una eliminación real, el usuario podría repetir acciones, cerrar la aplicación o apagar el dispositivo mientras se modifica el sistema de archivos o se reconcilia la caché.
+
+#### Propuesta de resolución
+
+Reutilizar la infraestructura asíncrona y los componentes visuales disponibles para mostrar preparación y revalidación, eliminación física, reconciliación del índice, persistencia de la caché y resultado final.
+
+Mostrar progreso determinado si existe un total fiable de elementos e indeterminado en caso contrario. Informar de elementos procesados, eliminados y fallidos, nombre o ruta actual, etapa y cancelación cuando sea segura. Los bytes no bastan para medir el trabajo, pues los archivos de 0 B también requieren operaciones.
+
+#### Auditoría del límite de 128
+
+- En src/gui/mod.rs, App::confirm_delete comprueba paths.len() > 128 antes de construir los DeleteTarget. Es un literal en la interfaz. Se aplica después de normalize_selected_paths para la selección múltiple y antes de filtrar los tipos de objetivo admitidos. Para el elemento enfocado se crea una sola ruta.
+- src/browser.rs, normalize_selected_paths, filtra rutas inválidas, ordena por profundidad y elimina duplicados y descendientes de padres seleccionados. Por tanto, el límite cuenta las rutas raíz normalizadas de la operación, no necesariamente todas las marcas originales.
+- src/gui/worker.rs, Job::Delete, itera los objetivos. src/storage/linux.rs, LinuxStorage::delete y delete_entry, recorren recursivamente el directorio mediante llamadas por entrada. No se encontró allí un límite de 128 descendientes. Un directorio cuenta como un objetivo de la interfaz aunque contenga más de 128 elementos.
+- El límite se introdujo en el commit 6438ce664192227f10e4498b5153cdbd18f47fb2 (feat: implement safe deletion and localized index refresh) junto con la eliminación segura. El motivo concreto de elegir 128 no está documentado. La revisión del cambio y de FILESYSTEM.md, ARCHITECTURE.md y UI_SPEC.md no encontró una justificación específica para el valor 128. No hay evidencia documentada de que derive de memoria, rendimiento, seguridad o de un requisito del RK3326 con 1 GB de RAM. El límite de 128 eventos SDL por iteración es independiente.
+- El mensaje indica el máximo, aunque puede aclarar que cuenta objetivos normalizados y sugerir dividir la selección en lotes. La comprobación sucede antes de la confirmación y del trabajo físico.
+- DeleteProgress en src/storage/mod.rs informa archivos, directorios y bytes. El trabajador acumula incrementos en el callback y registra la ruta objetivo. Falta auditar cómo se exponen a la interfaz todas las etapas, los fallos parciales y la persistencia.
+
+#### Alternativas evaluadas
+
+- Mantener el límite reduce el tamaño de la lista de objetivos y de la previsualización, pero obliga a dividir selecciones grandes. No limita el número de descendientes ni garantiza una duración máxima.
+- Aumentarlo reduce la necesidad de lotes y puede incrementar el coste de normalización, previsualización y reconciliación. No existe una medición que justifique un nuevo valor.
+- Sustituirlo por límites de recursos o complejidad permitiría considerar rutas, memoria y coste de preparación. Requiere definir presupuestos y medirlos en la plataforma objetivo.
+- Eliminar el límite fijo permitiría selecciones mayores con revalidación, cancelación y reconciliación conservadas. Requiere comprobar el coste de normalización, la presentación de rutas y el manejo de resultados parciales con conjuntos grandes. La búsqueda de padres en normalize_selected_paths puede crecer cuadráticamente en el peor caso.
+
+No se modificó el límite ni se midió el rendimiento de estas alternativas en RK3326.
+
+#### Criterios de aceptación
+
+- Mostrar retroalimentación inmediatamente después de confirmar una eliminación válida.
+- Mantener el hilo principal SDL receptivo y actualizar visualmente el progreso.
+- Evitar porcentajes ficticios o estimaciones engañosas.
+- Diferenciar la eliminación física de la actualización del índice y la caché.
+- No indicar que la operación ha finalizado mientras exista reconciliación pendiente.
+- Impedir operaciones destructivas simultáneas incompatibles.
+- Permitir cancelación únicamente en puntos seguros, sin prometer recuperar archivos eliminados.
+- Reconciliar los cambios realizados incluso ante cancelaciones o errores parciales.
+- Mostrar un resumen final con elementos eliminados, fallidos y pendientes.
+- Limitar la frecuencia de actualización visual.
+- Mantener compatibilidad con D-Pad y joystick.
+- Mantener un rendimiento adecuado en RK3326 con 1 GB de RAM.
+- Contemplar la futura internacionalización de los mensajes.
+
+### RT-013 — Respuesta irregular de la navegación hacia el directorio padre después de vaciar un directorio
+
+- **Componente** Analizador / Treemap / Navegación / Eliminación segura
+- **Tipo** Defecto de comportamiento
+- **Prioridad** Media
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Alpha 6** Objetivo propuesto
+
+#### Comportamiento observado
+
+Después de eliminar todos los elementos de un directorio mediante RetroTree, la vista Mapa queda vacía. Al intentar regresar al directorio padre con B, la aplicación no responde inmediatamente. Es necesario pulsar B repetidamente hasta conseguir regresar.
+
+#### Posibles causas
+
+- Estado de foco inválido o inexistente después de eliminar todos los nodos visibles.
+- Dependencia incorrecta de la navegación jerárquica respecto al elemento enfocado.
+- Interferencia de la reconciliación asíncrona posterior a la eliminación.
+- Estado de navegación o entrada sin actualizar correctamente.
+
+Auditar la implementación antes de confirmar la causa.
+
+#### Comportamiento esperado
+
+La navegación al directorio padre debe funcionar aunque el directorio actual esté vacío o no tenga un nodo enfocado. Una sola pulsación de B debe regresar al nivel superior cuando no exista un diálogo modal u otra restricción operativa legítima.
+
+#### Criterios de aceptación
+
+- Permitir regresar desde directorios completamente vacíos.
+- No depender de la existencia de un nodo enfocado.
+- Contemplar directorios originalmente vacíos y directorios vaciados mediante RetroTree.
+- Validar los modos Manual, Smart y Completo.
+- Comprobar las vistas Mapa y Lista.
+- Mantener la navegación coherente durante y después de la reconciliación asíncrona.
+- Restaurar correctamente el foco en el directorio padre.
+- Evitar saltos involuntarios de varios niveles.
+- Mantener las garantías de seguridad de las operaciones destructivas.
+- Evitar reescaneos adicionales para recuperar la navegación.
+
+
+### RT-014 — Pérdida del contexto de navegación al regresar desde submenús
+
+- **Componente** Analizador / Interfaz / Navegación de menús
+- **Tipo** Defecto de usabilidad
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.5
+- **Versión de resolución** Pendiente
+- **Alpha 6** Objetivo propuesto
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+Al abrir un submenú desde otro menú, el menú anterior parece cerrarse y queda reemplazado por el submenú. Al pulsar B, se cierran los menús y se vuelve directamente a la vista principal del Analizador. El usuario debe abrir otra vez el menú original para continuar configurando opciones.
+
+#### Propuesta de resolución
+
+Evaluar una pila de navegación de menús o un mecanismo equivalente que conserve el contexto de procedencia de cada submenú. Al pulsar B, restaurar el menú anterior con su foco y posición de desplazamiento. Basta con conservar el estado necesario para restaurarlo.
+
+Auditar la implementación antes de confirmar la causa o elegir una solución arquitectónica. Evaluar si el Manager presenta el mismo comportamiento y documentarlo si se confirma.
+
+#### Criterios de aceptación
+
+- Pulsar B desde un submenú devuelve al menú inmediatamente anterior.
+- Pulsar B desde el menú raíz devuelve a la vista principal.
+- Conservar el foco sobre la opción que abrió el submenú y restaurar el desplazamiento cuando corresponda.
+- Admitir varios niveles de submenús sin saltos involuntarios por una sola pulsación.
+- Diferenciar la navegación de menús de los diálogos de confirmación y las operaciones asíncronas.
+- Cancelar cambios no confirmados cuando corresponda, conservando las configuraciones ya aplicadas.
+- Mantener intactas las confirmaciones de operaciones destructivas.
+- Evitar duplicaciones innecesarias de componentes y consumo adicional significativo de memoria.
 
 
 ## Historial de incidencias resueltas

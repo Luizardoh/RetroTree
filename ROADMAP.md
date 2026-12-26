@@ -34,7 +34,11 @@ La UI conserva una vista `Arc<Index>` mientras el worker único reconcilia y per
 
 ### Alpha 5 — agrupaciones vacías y fluidez de lista
 
-Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización visible durante repetición de navegación RT-005. La versión del analizador pasa a `0.1.0-alpha.5`; Manager conserva `0.1.0-alpha.1`. La verificación local Windows está registrada en PROGRESS.md. La validación física de ambas correcciones en XF40H y la validación Linux/ARM64 siguen pendientes.
+Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización visible durante repetición de navegación RT-005. La versión del analizador pasa a `0.1.0-alpha.5`; Manager conserva `0.1.0-alpha.1`. El usuario confirmó la finalización satisfactoria de las pruebas funcionales de Alpha 5 en XF40H. La estabilización continúa con las incidencias abiertas en BUGS.md, que conservan su estado y validación particulares. La validación Linux/ARM64 y las pruebas físicas específicas pendientes siguen diferenciadas de ese cierre funcional.
+
+### Estabilización previa a Beta 1
+
+La etapa comienza con la auditoría completa de RT-001–RT-014. El orden, los bloques técnicos, los riesgos y las versiones objetivo se determinan después de revisar causas y dependencias. Las propuestas visuales no se consideran automáticamente bloqueantes para Beta 1. Internacionalización queda pospuesta; su versión se decidirá después de cerrar la estabilización necesaria.
 
 ### Notas de versión previas a la instalación — mejora futura de Manager
 
