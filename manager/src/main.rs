@@ -43,6 +43,7 @@ enum Item {
 enum Dialog {
     Message(Vec<String>),
     Packages(Vec<Package>),
+    DownloadOffer(Package, Operation),
     Confirm(Preview, Option<VerifiedPackage>),
     UninstallChoice,
     EraseAllConfirm(Preview),
@@ -65,6 +66,7 @@ enum Response {
     Preview(Result<(Preview, Option<VerifiedPackage>)>),
     Message(Result<Vec<String>>),
     Packages(Result<Vec<Package>>),
+    Candidate(Result<(Operation, Package)>, NetworkStatus),
     Done(Result<()>, Option<String>),
     Inventory(Result<LocalInventory>),
 }
@@ -84,7 +86,7 @@ fn network_label(online: bool, status: NetworkStatus) -> &'static str {
         NetworkStatus::Disabled | NetworkStatus::NotChecked => "Conectividad no comprobada",
         NetworkStatus::Checking => "Consultando GitHub",
         NetworkStatus::Available => "Conexión disponible",
-        NetworkStatus::Error => "Error de conexión",
+        NetworkStatus::Error => "Error de consulta",
     }
 }
 struct App {
@@ -101,6 +103,8 @@ struct App {
     cancel: Cancellation,
     critical: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<Progress>>>,
+    started: std::time::Instant,
+    active_package: Option<String>,
     demo: bool,
     settings_dir: Option<std::path::PathBuf>,
 }
@@ -139,6 +143,8 @@ impl App {
             cancel: Cancellation::default(),
             critical: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(Mutex::new(None)),
+            started: std::time::Instant::now(),
+            active_package: None,
             demo,
             settings_dir: settings_dir.clone(),
         };
@@ -162,6 +168,8 @@ impl App {
         if self.pending.is_some() {
             return;
         }
+        self.started = std::time::Instant::now();
+        self.active_package = None;
         let (tx, rx) = mpsc::channel();
         let backend = self.backend.clone();
         self.cancel = Cancellation::default();
@@ -193,6 +201,22 @@ impl App {
         });
         if let Some(response) = response {
             self.pending = None;
+            if self.cancel.cancelled()
+                && !self.critical.load(Ordering::Relaxed)
+                && matches!(
+                    &response,
+                    Response::Candidate(..)
+                        | Response::Packages(..)
+                        | Response::Preview(..)
+                        | Response::Inventory(..)
+                )
+            {
+                if matches!(self.network_status, NetworkStatus::Checking) {
+                    self.network_status = NetworkStatus::NotChecked;
+                }
+                self.message("Operación cancelada".into());
+                return;
+            }
             self.critical.store(false, Ordering::Relaxed);
             match response {
                 Response::Init(state, prefs) => {
@@ -261,6 +285,13 @@ impl App {
                     self.scroll = 0;
                     self.dialog = Some(Dialog::Message(lines));
                 }
+                Response::Candidate(result, network) => {
+                    self.network_status = network;
+                    match result {
+                        Ok((op, package)) => self.offer_package(package, op),
+                        Err(e) => self.message(e),
+                    }
+                }
                 Response::Preview(Ok((p, pkg))) => {
                     self.scroll = 0;
                     self.dialog = Some(Dialog::Confirm(p, pkg));
@@ -316,15 +347,41 @@ impl App {
             _ => Operation::Reinstall,
         }
     }
-    fn prepare_local(&mut self, p: Package) {
-        let op = Self::local_operation(&self.installation, &p);
+    fn offer_package(&mut self, package: Package, op: Operation) {
+        if package.origin == Origin::Release {
+            self.scroll = 0;
+            self.dialog = Some(Dialog::DownloadOffer(package, op));
+        } else {
+            self.prepare_package(package, op);
+        }
+    }
+    fn prepare_package(&mut self, p: Package, op: Operation) {
+        let name = semver::Version::parse(&p.version)
+            .map(|v| retrotree_manager::archive::package_name(&v))
+            .unwrap_or_else(|_| p.version.clone());
         self.start(move |backend, cancel, report| {
             Response::Preview((|| {
-                let pkg = backend.verify(&p, &cancel, report.as_ref())?;
+                let local = if p.origin == Origin::Release {
+                    {
+                        let result = backend.download(&p, &cancel, report.as_ref());
+                        cancel.check()?;
+                        result?
+                    }
+                } else {
+                    p
+                };
+                cancel.check()?;
+                let pkg = backend.verify(&local, &cancel, report.as_ref())?;
+                cancel.check()?;
                 let preview = backend.preview(op, Some(&pkg))?;
                 Ok((preview, Some(pkg)))
             })())
         });
+        self.active_package = Some(name);
+    }
+    fn prepare_local(&mut self, p: Package) {
+        let op = Self::local_operation(&self.installation, &p);
+        self.offer_package(p, op);
     }
     fn prepare_uninstall(&mut self, operation: Operation) {
         self.start(move |backend, _, _| {
@@ -396,11 +453,18 @@ impl App {
                 } else {
                     NetworkStatus::Disabled
                 };
-                self.start(move |backend, cancel, _| {
+                self.start(move |backend, cancel, report| {
                     let result = (|| {
                         let mut packages = backend.local(&channel)?;
                         if online {
-                            packages.extend(backend.list(&channel, &cancel)?);
+                            report(Progress {
+                                stage: Stage::Checking,
+                                bytes: 0,
+                                total: None,
+                            });
+                            let remote = backend.list(&channel, &cancel);
+                            cancel.check()?;
+                            packages.extend(remote?);
                         }
                         Ok(packages)
                     })();
@@ -420,38 +484,59 @@ impl App {
                     Item::Recover => Operation::Recover,
                     _ => unreachable!(),
                 };
+                if op == Operation::Recover {
+                    self.prepare_uninstall(op);
+                    return true;
+                }
                 let channel = self.channel.clone();
                 let online = self.online;
                 let installed = self.installation.version.clone();
+                self.network_status = if online {
+                    NetworkStatus::Checking
+                } else {
+                    NetworkStatus::Disabled
+                };
                 self.start(move |backend, cancel, report| {
+                    let mut network = if online {
+                        NetworkStatus::NotChecked
+                    } else {
+                        NetworkStatus::Disabled
+                    };
                     let result = (|| {
-                        let pkg = if matches!(op, Operation::Uninstall | Operation::Recover) {
-                            None
-                        } else {
-                            let mut packages = backend.local(&channel)?;
-                            if online {
-                                match backend.list(&channel, &cancel) {
-                                    Ok(remote) => packages.extend(remote),
-                                    Err(e) if packages.is_empty() => return Err(e),
-                                    Err(_) => {}
+                        let mut packages = backend.local(&channel)?;
+                        if online {
+                            report(Progress {
+                                stage: Stage::Checking,
+                                bytes: 0,
+                                total: None,
+                            });
+                            let remote = backend.list(&channel, &cancel);
+                            cancel.check()?;
+                            match remote {
+                                Ok(remote) => {
+                                    network = NetworkStatus::Available;
+                                    packages.extend(remote);
+                                }
+                                Err(e) => {
+                                    network = NetworkStatus::Error;
+                                    return Err(e);
                                 }
                             }
-                            if matches!(op, Operation::Repair | Operation::Reinstall)
-                                && let Some(version) = &installed
-                            {
-                                packages.retain(|p| &p.version == version);
-                            }
-                            let mut selected = validation::newest(&packages, &channel)
-                                .ok_or("No hay paquetes compatibles")?;
-                            if selected.origin == Origin::Release {
-                                selected = backend.download(&selected, &cancel, report.as_ref())?;
-                            }
-                            Some(backend.verify(&selected, &cancel, report.as_ref())?)
-                        };
-                        let preview = backend.preview(op, pkg.as_ref())?;
-                        Ok((preview, pkg))
+                        }
+                        let selected =
+                            select_for_operation(&packages, &channel, op, installed.as_deref())?;
+                        // Do not overwrite a corrupt local package or claim it can be reused.
+                        if selected.origin == Origin::Local
+                            && let Err(error) = backend.verify(&selected, &cancel, report.as_ref())
+                        {
+                            cancel.check()?;
+                            return Err(format!(
+                                "Paquete local no válido; revíselo en Paquetes locales: {error}"
+                            ));
+                        }
+                        Ok((op, selected))
                     })();
-                    Response::Preview(result)
+                    Response::Candidate(result, network)
                 });
             }
         }
@@ -483,24 +568,24 @@ impl App {
                     Input::Accept => {
                         let selected = packages[self.scroll].clone();
                         let op = Self::local_operation(&self.installation, &selected);
-                        self.start(move |backend, cancel, report| {
-                            let result = (|| {
-                                let local = if selected.origin == Origin::Release {
-                                    backend.download(&selected, &cancel, report.as_ref())?
-                                } else {
-                                    selected
-                                };
-                                let pkg = backend.verify(&local, &cancel, report.as_ref())?;
-                                let preview = backend.preview(op, Some(&pkg))?;
-                                Ok((preview, Some(pkg)))
-                            })();
-                            Response::Preview(result)
-                        });
+                        self.offer_package(selected, op);
                         self.scroll = 0;
                     }
                     _ => {
                         self.scroll = move_index(self.scroll, action, packages.len());
                         self.dialog = Some(Dialog::Packages(packages));
+                    }
+                },
+                Dialog::DownloadOffer(p, op) => match action {
+                    Input::Accept => {
+                        self.prepare_package(p, op);
+                        self.scroll = 0;
+                    }
+                    Input::Back => {
+                        self.scroll = 0;
+                    }
+                    _ => {
+                        self.dialog = Some(Dialog::DownloadOffer(p, op));
                     }
                 },
                 Dialog::Settings => match action {
@@ -781,6 +866,52 @@ fn retention_label(policy: Retention) -> &'static str {
         Retention::DeleteAfterInstall => "Eliminar tras instalar",
     }
 }
+fn select_for_operation(
+    packages: &[Package],
+    channel: &Channel,
+    op: Operation,
+    installed: Option<&str>,
+) -> Result<Package> {
+    let mut eligible = Vec::new();
+    for p in packages {
+        let Ok(version) = semver::Version::parse(&p.version) else {
+            continue;
+        };
+        if !validation::permitted(&version, channel) {
+            continue;
+        }
+        let allowed = match op {
+            Operation::Update => validation::is_newer(
+                &p.version,
+                installed.ok_or("Versión instalada desconocida")?,
+            )?,
+            Operation::Repair | Operation::Reinstall => installed == Some(p.version.as_str()),
+            _ => true,
+        };
+        if allowed {
+            eligible.push(p.clone());
+        }
+    }
+    validation::newest(&eligible, channel).ok_or_else(|| {
+        if op == Operation::Update {
+            "No hay una versión compatible más reciente".into()
+        } else {
+            "No hay paquetes compatibles para esta operación".into()
+        }
+    })
+}
+fn stage_label(stage: &Stage) -> &'static str {
+    match stage {
+        Stage::Checking => "Consultando versiones",
+        Stage::Downloading => "Descargando",
+        Stage::Verifying => "Verificando integridad",
+        Stage::Extracting => "Validando paquete",
+        Stage::Installing => "Instalando",
+        Stage::Registering => "Registrando",
+        Stage::Recovering => "Recuperando",
+        Stage::Complete => "Completado",
+    }
+}
 fn operation_label(operation: Operation) -> &'static str {
     match operation {
         Operation::Install => "Instalar",
@@ -994,11 +1125,27 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
             if let Ok(slot) = app.progress.lock()
                 && let Some(p) = slot.as_ref()
             {
-                lines.push(format!("{:?}", p.stage));
-                lines.push(match p.total {
-                    Some(total) => format!("{} / {} bytes", p.bytes, total),
-                    None => format!("{} bytes", p.bytes),
-                });
+                lines.push(stage_label(&p.stage).into());
+                if p.stage == Stage::Downloading {
+                    if let Some(name) = &app.active_package {
+                        lines.push(format!("Paquete: {name}"));
+                    }
+                    lines.push(match p.total {
+                        Some(total) => format!("{} / {} bytes", p.bytes, total),
+                        None => format!("{} bytes · total desconocido", p.bytes),
+                    });
+                    let elapsed = app.started.elapsed().as_secs_f64();
+                    if p.bytes > 0 && elapsed >= 1.0 {
+                        let rate = p.bytes as f64 / elapsed;
+                        lines.push(format!("Velocidad media: {:.1} KiB/s", rate / 1024.0));
+                        if let Some(total) = p.total.filter(|&t| t >= p.bytes) {
+                            lines.push(format!(
+                                "Restante estimado: {:.0} s",
+                                (total - p.bytes) as f64 / rate
+                            ));
+                        }
+                    }
+                }
             } else {
                 lines.push("Comprobando…".into());
             }
@@ -1012,6 +1159,20 @@ fn draw(c: &mut Canvas<Window>, t: &mut Text<'_>, app: &App) -> Result<()> {
                         .iter()
                         .map(|p| format!("{} · {:?}", p.version, p.origin))
                         .collect(),
+                ),
+                Dialog::DownloadOffer(p, op) => (
+                    "Confirmar descarga",
+                    vec![
+                        format!("Versión disponible: {}", p.version),
+                        format!(
+                            "Paquete: {}",
+                            semver::Version::parse(&p.version)
+                                .map(|v| retrotree_manager::archive::package_name(&v))
+                                .unwrap_or_default()
+                        ),
+                        format!("Operación: {}", operation_label(*op)),
+                        "A descargar y verificar · B cancelar".into(),
+                    ],
                 ),
                 Dialog::Confirm(p, _) => (
                     "Confirmar operación",
@@ -1363,8 +1524,50 @@ mod tests {
         );
         assert_eq!(
             network_label(true, NetworkStatus::Error),
-            "Error de conexión"
+            "Error de consulta"
         );
+    }
+    #[test]
+    fn update_selection_requires_newer_compatible_version_and_prefers_local() {
+        let package = |v: &str, origin| Package {
+            id: v.into(),
+            version: v.into(),
+            origin,
+        };
+        let packages = vec![
+            package("1.9.0", Origin::Release),
+            package("1.10.0-alpha.2", Origin::Release),
+            package("1.10.0-alpha.11", Origin::Release),
+            package("1.10.0-alpha.11", Origin::Local),
+            package("2.0.0-beta.1", Origin::Release),
+        ];
+        let selected =
+            select_for_operation(&packages, &Channel::Alpha, Operation::Update, Some("1.9.0"))
+                .unwrap();
+        assert_eq!(selected.version, "2.0.0-beta.1");
+        let selected = select_for_operation(
+            &packages[..4],
+            &Channel::Alpha,
+            Operation::Update,
+            Some("1.9.0"),
+        )
+        .unwrap();
+        assert_eq!(selected.origin, Origin::Local);
+        assert!(
+            select_for_operation(
+                &packages,
+                &Channel::Stable,
+                Operation::Update,
+                Some("1.9.0")
+            )
+            .is_err()
+        );
+        assert!(
+            select_for_operation(&packages, &Channel::Alpha, Operation::Update, Some("3.0.0"))
+                .is_err()
+        );
+        assert!(select_for_operation(&packages, &Channel::Alpha, Operation::Update, None).is_err());
+        assert!(select_for_operation(&packages, &Channel::Alpha, Operation::Install, None).is_ok());
     }
     #[test]
     fn local_version_actions_distinguish_downgrade() {
