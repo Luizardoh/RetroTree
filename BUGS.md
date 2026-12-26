@@ -207,7 +207,7 @@ Permitir navegar de inmediato con el índice de caché mientras Smart comprueba 
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
 - **Beta 1** No bloqueante
-- **Alpha 6** Mejora candidata
+- **Alpha 7** Mejora candidata
 
 #### Comportamiento observado
 
@@ -243,6 +243,7 @@ Evaluar diferentes resoluciones, cantidades de elementos y longitudes de etiquet
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
 - **Beta 1** No bloqueante
+- **Alpha 7** Mejora candidata
 
 #### Comportamiento observado
 
@@ -284,6 +285,7 @@ Afectación estética y posible reducción de la predictibilidad de la navegaci�
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
+- **Beta 1** Condicional a que las etiquetas permitan identificar y operar los elementos en resoluciones objetivo
 
 #### Comportamiento observado
 
@@ -339,17 +341,19 @@ Evaluar la adaptación de los criterios de optimización existentes sin añadir 
 
 Reducción de la legibilidad y desaprovechamiento de superficie gráfica, especialmente en pantallas pequeñas y archivos con nombres largos. No hay evidencia de afectación a la integridad del índice ni a las estadísticas de almacenamiento.
 
-Mejora candidata para Alpha 6. Se recomienda resolver esta incidencia antes de Beta 1.
+Mejora candidata para Alpha 8. La decisión de bloqueo de Beta 1 depende de la legibilidad efectiva en las resoluciones objetivo; no queda clasificada como bloqueante solo por ser una mejora visual.
 
 
 ### RT-009 — Diagnóstico insuficiente ante discrepancias de metadatos durante la eliminación segura
 
 - **Componente** Analizador / Eliminación segura / Reconciliación del índice
 - **Tipo** Usabilidad / Diagnóstico funcional
-- **Prioridad** Media, revisable tras la auditoría
+- **Prioridad** Alta tras auditoría de coherencia del índice
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
+- **Beta 1** Bloqueante hasta corregir y validar la reconciliación de eliminaciones propias
+- **Alpha 6** Objetivo propuesto
 
 #### Comportamiento observado
 
@@ -396,6 +400,7 @@ El modo Manual debe desactivar las verificaciones automáticas y permitir la act
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
 - **Beta 1** No bloqueante
+- **Alpha 7** Objetivo propuesto
 
 #### Comportamiento observado
 
@@ -430,6 +435,7 @@ Si no existe un vecino espacial válido en la dirección solicitada, mantener el
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
 - **Beta 1** No bloqueante
+- **Alpha 7** Mejora candidata
 
 #### Comportamiento observado
 
@@ -458,17 +464,17 @@ Implementar navegación circular en Lista.
 
 - **Componente** Analizador / Eliminación segura / Interfaz de progreso
 - **Tipo** Usabilidad / Estado de operaciones asíncronas
-- **Prioridad** Alta
+- **Prioridad** Media tras auditoría de la prueba observada
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
-- **Alpha 6** Mejora candidata
+- **Alpha 7** Mejora candidata, sujeta a validación con una eliminación permitida
 
 #### Comportamiento observado
 
 En XF40H se intentó eliminar una selección de 250 archivos de prueba. RetroTree rechazó la operación con «Elija como máximo 128 elementos por operación». La prueba no demuestra un bloqueo durante la eliminación ni una ausencia de progreso en una operación iniciada.
 
-La interfaz de progreso durante eliminaciones efectivamente iniciadas queda como mejora propuesta para Alpha 6. Su necesidad y alcance deben validarse con operaciones permitidas.
+La interfaz de progreso durante eliminaciones efectivamente iniciadas queda como mejora propuesta para Alpha 7. Su necesidad y alcance deben validarse con operaciones permitidas.
 
 #### Impacto potencial
 
@@ -522,7 +528,7 @@ No se modificó el límite ni se midió el rendimiento de estas alternativas en 
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
-- **Alpha 6** Objetivo propuesto
+- **Alpha 6** Validar junto con RT-009; corregir solo si la prueba aislada confirma un defecto independiente
 
 #### Comportamiento observado
 
@@ -563,7 +569,7 @@ La navegación al directorio padre debe funcionar aunque el directorio actual es
 - **Estado** Pendiente
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** Pendiente
-- **Alpha 6** Objetivo propuesto
+- **Alpha 7** Objetivo propuesto
 - **Beta 1** No bloqueante
 
 #### Comportamiento observado

@@ -38,7 +38,30 @@ Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización vis
 
 ### Estabilización previa a Beta 1
 
-La etapa comienza con la auditoría completa de RT-001–RT-014. El orden, los bloques técnicos, los riesgos y las versiones objetivo se determinan después de revisar causas y dependencias. Las propuestas visuales no se consideran automáticamente bloqueantes para Beta 1. Internacionalización queda pospuesta; su versión se decidirá después de cerrar la estabilización necesaria.
+La ronda de pruebas funcionales de Alpha 5 quedó cerrada por confirmación del usuario. El cierre no cambia el estado individual de las incidencias de BUGS.md. La auditoría de RT-001–RT-014 recomienda distribuir la estabilización entre versiones acotadas. No hay una versión reservada para internacionalización.
+
+| ID | Prioridad recomendada | Bloque | Dependencias | Orden / objetivo | Justificación y esfuerzo | Beta 1 |
+|---|---|---|---|---|---|---|
+| RT-001 | Baja | Entrada y navegación | Ninguna | Validación física durante estabilización | La combinación está implementada. Confirmar mapeo y secuencia en XF40H; bajo esfuerzo. | No por sí sola |
+| RT-002 | Media | Estado de interfaz | Ninguna | Validación física durante estabilización | Menú implementado y persistente. Verificar comprensión y retorno; bajo esfuerzo. | No por sí sola |
+| RT-003 | Media | Geometría / acceso a ceros | RT-006, RT-007 solo si se cambia el mapa | Validar Alpha 5, sin reabrir código por defecto | La regresión tiene corrección en código. Confirmar el caso real; bajo esfuerzo. | No por sí sola |
+| RT-004 | Alta | Smart y navegación | Ninguna | Validación física durante estabilización | La caché queda navegable en paralelo con Smart. Verificar latencia y foco en XF40H; riesgo medio. | Requerida antes de Beta, salvo evidencia de operación estable |
+| RT-005 | Media | Lista y renderizado | Ninguna | Validación física durante estabilización | Redibujo de filas visibles implementado. Confirmar D-Pad y stick sostenidos en hardware; riesgo bajo. | No por sí sola |
+| RT-006 | Baja | Geometría de ceros | RT-007 | Alpha 8 | El espacio del grupo 0 B no es proporcional a almacenamiento. Proponer teselas de acceso sin alterar estadísticas; esfuerzo medio. | No |
+| RT-007 | Baja | Geometría de ceros | RT-006 | Alpha 8 | Causa probable en squarify y redondeo de píxeles, todavía no confirmada. Medir fixtures en 640×480 y 720×720; riesgo medio. | No |
+| RT-008 | Media | Etiquetas y legibilidad | RT-006/007 si se ajusta geometría | Alpha 9 | Renderizado actual de una línea. Multilínea y preferencia de directorios requieren diseño y pruebas de texto largo; esfuerzo medio/alto. | Condicional a que nombres esenciales resulten ilegibles |
+| RT-009 | Alta | Borrado seguro / coherencia de índice | Ninguna | **Alpha 6, primer bloque** | El worker refresca el contenido de un padre, pero no necesariamente la entrada de ese padre guardada en su propio padre. El borrado posterior puede rechazar una observación propia obsoleta. Impacta integridad operativa y requiere prueba de reconciliación; riesgo medio. | **Sí, hasta resolver y validar** |
+| RT-010 | Media | Navegación espacial | Ninguna | Alpha 7 | El vecino diagonal puede ganar cuando no hay candidato en la misma fila. Confirmar con fixtures de bordes y distintas geometrías; esfuerzo bajo/medio. | No |
+| RT-011 | Baja | Navegación de lista | Ninguna | Alpha 7 | El foco se limita al primer/último elemento. El ciclo es una mejora de usabilidad; riesgo bajo. | No |
+| RT-012 | Media, provisional | Progreso de borrado | RT-009; prueba física permitida | Reevaluar en Alpha 7 | El intento de 250 elementos se rechazó por el límite de 128 antes de borrar. La UI ya muestra conteos y tiempo, pero no fases ni ruta. No ampliar el límite; primero observar una operación permitida; esfuerzo medio. | No, salvo que una operación iniciada quede sin estado comprensible |
+| RT-013 | Media, por confirmar | Navegación / ciclo de trabajador | RT-009 | Diagnóstico junto a RT-009; corregir en Alpha 6 solo si se reproduce aislada | B puede cancelar un worker o cerrar un modal antes de navegar. La observación no identifica en qué estado ocurrió. Añadir pruebas por estado y repetir tras la reconciliación; riesgo medio. | Solo si bloquea navegación normal |
+| RT-014 | Baja | Estado de menús | Ninguna | Alpha 7 | La transición `ModeMenu` descarta el modal padre antes de abrir el submenú. El Manager usa un flujo distinto y no comparte esa ruta. Añadir pila/contexto de retorno y prueba; esfuerzo bajo/medio. | No |
+
+**Orden de implementación.** Alpha 6 se limita a RT-009 y a la prueba de aislamiento de RT-013. Alpha 7 aborda navegación y contexto (RT-010, RT-011 y RT-014), y reconsidera RT-012 solo después de observar progreso durante una eliminación permitida. Alpha 8 agrupa RT-006/RT-007 porque comparten geometría de elementos de 0 B. Alpha 9 toma RT-008 si la validación de legibilidad lo justifica. RT-001–RT-005 conservan su estado «corregida en código, validación física pendiente» en BUGS.md.
+
+**Auditoría de impacto.** RT-009 es el único defecto actual con efecto directo confirmado sobre una acción destructiva posterior a una operación de RetroTree. El comportamiento observado falla de forma segura y no autoriza una eliminación con metadatos dudosos. La solución debe actualizar metadatos del borde padre-hijo afectado, mantener las comprobaciones de identidad, tipo, ruta y volumen, y cubrir resultados parciales. La limitación TOCTOU documentada no cambia. RT-010/011/014 afectan usabilidad; RT-006/007/008 son visuales y no alteran tamaños reales; RT-012 es evidencia insuficiente de falta de progreso. La complejidad y riesgo se revisarán contra pruebas automatizadas por bloque. No se atribuye RT-009 al modo Manual sin prueba causal.
+
+**Manager.** La inspección de `manager/src/main.rs` encontró diálogos con transiciones explícitas y retorno propio para `LocalActions`. No usa el `ModeMenu` del analizador ni comparte el estado/modal que pierde contexto en RT-014. No se planifica cambio del Manager.
 
 ### Notas de versión previas a la instalación — mejora futura de Manager
 
