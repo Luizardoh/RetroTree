@@ -599,6 +599,36 @@ Auditar la implementación antes de confirmar la causa o elegir una solución ar
 - Evitar duplicaciones innecesarias de componentes y consumo adicional significativo de memoria.
 
 
+### RT-017 — Ports-aware Smart scanning
+
+- **Componente** Analizador / Smart / Verificación de caché
+- **Tipo** Propuesta de mejora funcional
+- **Estado** En evaluación
+- **Prioridad** Sin asignar
+- **Versión objetivo** Sin asignar
+
+#### Contexto y evidencia
+
+Los subdirectorios inmediatos de `/roms/ports/` suelen ser instalaciones completas con recursos, bibliotecas, dependencias y configuraciones en estructuras internas profundas. Normalmente se gestionan como unidades lógicas.
+
+En pruebas físicas de Alpha 6 en XF40H se observaron recorridos profundos en instalaciones como PVZ Fusion, World of Goo y RetroTree Manager. Una prueba de recuperación de ramas incompletas registró 526 comprobaciones y aproximadamente 88,88 segundos de duración acumulada. Tras recuperar esas ramas, una modificación superficial equivalente en Ports requirió dos comprobaciones y 318 ms.
+
+La evidencia justifica estudiar una política específica para Ports. No demuestra que el algoritmo actual de Smart sea defectuoso.
+
+#### Comportamiento propuesto
+
+- Aplicar la política inicialmente a `/roms/ports/` y `/roms2/ports/`, cuando existan.
+- Tratar los subdirectorios inmediatos como paquetes o unidades lógicas durante las comprobaciones automáticas de Smart.
+- Realizar una indexación profunda en el primer escaneo sin caché válida y conservar el índice interno completo de cada instalación.
+- Priorizar las comprobaciones superficiales de metadatos de cada paquete y evitar recorridos profundos automáticos innecesarios durante el arranque.
+- Indexar completamente los paquetes nuevos y retirar del índice los paquetes eliminados.
+- Realizar actualizaciones localizadas ante cambios observables.
+- Mantener la navegación, visualización y selección de archivos internos, y permitir comprobaciones localizadas al navegar dentro de una instalación.
+
+#### Consideración para la evaluación
+
+Una comprobación superficial puede no detectar cambios internos que no alteren los metadatos observados del paquete. La política y sus límites de frescura quedan sujetos a evaluación.
+
 ## Historial de incidencias resueltas
 
 - RT-001 — Alpha 4 agrega el atajo START + SELECT con cierre seguro y evita despachar las acciones individuales al formar la combinación. Pruebas automáticas cubren ambos órdenes y el mapeo SDL Start/Back. Validación física pendiente.
