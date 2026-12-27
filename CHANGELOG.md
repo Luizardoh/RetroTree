@@ -2,18 +2,20 @@
 
 All notable user-facing changes to RetroTree are recorded here. This project follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Experimental alpha builds listed below were development artifacts and were not published as official GitHub Releases. The repository has no corresponding tags. Historical assignments are reconstructed from the available Git history and project records, so details that cannot be attributed with confidence are omitted.
+Alpha builds are experimental and do not constitute the first official public Beta. Alpha.1 through alpha.5 were untagged development artifacts. Alpha.6 was published as an experimental GitHub pre-release. Historical assignments are reconstructed from the available Git history and project records, so details that cannot be attributed with confidence are omitted.
 
 ## [Unreleased]
 
 ### Fixed
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
 
-## [0.1.0-alpha.6] - Experimental build prepared, not published
+## [0.1.0-alpha.6] - 2026-12-25
 
 ### Fixed
-- Refresh affected parent-directory metadata before reconciling post-deletion child listings, preventing a later safe deletion from using stale index observations.
-- Keep analyzer and Manager versions independent. The offline Manager validation now recognizes analyzer alpha.6 as newer than alpha.2.
+- Refresh affected parent-directory metadata before reconciling post-deletion child listings. This prevents a later safe deletion from using stale index observations. RT-009 is fixed in code, with physical validation still pending.
+
+### Changed
+- Publish Alpha 6 as an experimental GitHub pre-release for testing online analyzer updates through RetroTree Manager M2. The release assets include the ROCKNIX ARM64 analyzer package and its SHA-256 sidecar. Analyzer and Manager versions remain independent, and offline Manager validation recognizes analyzer alpha.6 as newer than alpha.2.
 
 ## [0.1.0-alpha.5] - Experimental build prepared, not published
 
