@@ -12,7 +12,7 @@ Alpha builds are experimental and do not constitute the first official public Be
 ## [0.1.0-alpha.6] - 2026-12-25
 
 ### Fixed
-- Refresh affected parent-directory metadata before reconciling post-deletion child listings. This prevents a later safe deletion from using stale index observations. RT-009 is fixed in code, with physical validation still pending.
+- Refresh affected parent-directory metadata before reconciling post-deletion child listings. This prevents a later safe deletion from using stale index observations. RT-009 was validated on XF40H under ROCKNIX in Manual mode, including safe rejection of external changes.
 
 ### Changed
 - Publish Alpha 6 as an experimental GitHub pre-release for testing online analyzer updates through RetroTree Manager M2. The release assets include the ROCKNIX ARM64 analyzer package and its SHA-256 sidecar. Analyzer and Manager versions remain independent, and offline Manager validation recognizes analyzer alpha.6 as newer than alpha.2.

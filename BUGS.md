@@ -349,10 +349,10 @@ Mejora candidata para Alpha 8. La decisión de bloqueo de Beta 1 depende de la l
 - **Componente** Analizador / Eliminación segura / Reconciliación del índice
 - **Tipo** Usabilidad / Diagnóstico funcional
 - **Prioridad** Alta tras auditoría de coherencia del índice
-- **Estado** Corrección implementada en Alpha 6; validación Linux/ARM64 y física pendiente
+- **Estado** Validada físicamente en XF40H con Alpha 6
 - **Detectado en** 0.1.0-alpha.5
 - **Versión de resolución** 0.1.0-alpha.6
-- **Beta 1** Bloqueante hasta corregir y validar la reconciliación de eliminaciones propias
+- **Beta 1** Bloqueante resuelto en los escenarios físicos evaluados
 - **Pruebas automatizadas** La reconciliación localizada con fixture temporal pasa en Windows; no ejecuta el backend Linux de borrado
 
 #### Comportamiento observado
@@ -367,11 +367,23 @@ Después de borrar dentro de un directorio, el worker actualizaba el listado del
 
 La reconciliación ahora actualiza en orden superficial los directorios padre afectados y después vuelve a recorrer de forma localizada los directorios objetivo que aún existen. Así se refrescan las marcas de cada borde padre-hijo y las ramas parciales pueden quedar completas. Se conservan las comprobaciones destructivas existentes.
 
-#### Auditoría adicional
+#### Validación física — 27 de diciembre de 2026
 
-Investigar si la eliminación realizada por RetroTree actualiza correctamente los metadatos de los directorios afectados durante la reconciliación posterior.
+Versión 0.1.0-alpha.6, XF40H con RK3326 ARM64 y ROCKNIX/AURKNIX. Todas las pruebas se realizaron en modo Manual.
 
-El modo Manual debe desactivar las verificaciones automáticas y permitir la actualización del índice y sus metadatos tras operaciones de la propia aplicación. La presencia del modo Manual durante la reproducción no confirma que sea la causa raíz.
+1. Eliminación individual consecutiva de archivos y del directorio contenedor sin reescaneo — superada.
+2. Eliminación múltiple de archivos y del directorio contenedor sin reescaneo — superada.
+3. Persistencia de metadatos corregidos tras cerrar y abrir el Analizador — superada.
+4. Reconciliación de varios niveles y eliminación del directorio padre sin reescaneo — superada.
+5. Protección ante modificaciones externas posteriores a la indexación — superada.
+
+En la quinta prueba, el directorio contenía original.bin al indexarse. Se añadió externo.bin por SSH. RetroTree rechazó la eliminación con `target changed since index observation`; SSH confirmó que ambos archivos seguían intactos. La reconciliación mostró ambos archivos sin reescaneo manual. El segundo intento eliminó el directorio y SSH confirmó su ausencia.
+
+#### Reconciliación después del rechazo
+
+En src/gui/worker.rs, Job::Delete registra los objetivos intentados antes de llamar al backend. Incluso si este rechaza un objetivo, delete_reconciliation_paths reúne sus padres y abuelos, elimina duplicados y los ordena por profundidad. El worker actualiza sus listados y vuelve a recorrer los directorios objetivo que aún existen. Esta reconciliación posterior a una operación ocurre también en Manual, independientemente de las verificaciones automáticas ordinarias de Smart. El rechazo conserva las comprobaciones de identidad y metadatos. Si falla la reconciliación, se registra el error y se intenta recuperar la sesión de caché.
+
+La validación cubre los escenarios evaluados y no constituye una certificación exhaustiva de seguridad del subsistema.
 
 #### Criterios de aceptación
 

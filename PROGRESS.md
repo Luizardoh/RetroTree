@@ -481,3 +481,11 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La selección múltiple quedó corregida funcionalmente en Alpha 3: X selecciona o deselecciona de inmediato, sin activar antes un modo; la selección persiste entre directorios. SELECT limpia la selección global.
 - Se considera completada la validación funcional básica de fase 5 para estos escenarios. No equivale a una certificación exhaustiva frente a cortes de energía, cambios concurrentes u otras condiciones excepcionales. No se afirma haber hecho una prueba aislada de persistencia de caché en modo Manual.
 - Siguen separadas como pendientes de fase 5.1: RT-001, atajo START + SELECT; RT-002, organización del menú de modos de escaneo; RT-003, representación de elementos vacíos en el treemap; RT-004, bloqueo de navegación durante verificaciones automáticas de Smart. Véase `BUGS.md`.
+
+### 27 de diciembre de 2026 — Validación física de RT-009
+
+- XF40H, RK3326 ARM64, ROCKNIX/AURKNIX, analizador 0.1.0-alpha.6. Todas las pruebas se realizaron en modo Manual.
+- Pasaron la eliminación individual consecutiva y múltiple con posterior eliminación del directorio sin reescaneo, la persistencia tras reiniciar el Analizador y la reconciliación de varios niveles seguida de eliminación del padre.
+- Ante externo.bin creado por SSH después de indexar original.bin, el backend rechazó la eliminación por discrepancia de metadatos. Ambos archivos permanecieron intactos. La reconciliación mostró los dos sin reescaneo manual; el segundo intento eliminó el directorio y SSH confirmó su ausencia.
+- El worker registra los objetivos intentados antes de llamar al backend y reconcilia los padres afectados incluso tras un rechazo. Esta actualización posterior a una operación funciona en Manual y es independiente de las verificaciones automáticas ordinarias de Smart.
+- RT-009 queda validada físicamente en los escenarios evaluados. La prueba no certifica exhaustivamente la seguridad ni cierra otras incidencias.
