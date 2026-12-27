@@ -1,0 +1,6 @@
+version,commit,date,device,firmware,filesystem,scan_mode,measurement_class,scenario,checks,directories_checked,trace_duration_ms,wall_time_ms,source,notes
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,Startup unchanged,1,,17,,User historical summary,Accumulated trace duration
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,Ports incomplete branch recovery,526,,88876,,User historical summary,Accumulated trace duration
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,Startup unchanged after recovery,1,,17,,User historical summary,Accumulated trace duration
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,Shallow change in x1,2,,290,,User historical summary,Accumulated trace duration
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,Second shallow Ports change,2,,318,,User historical summary,Accumulated trace duration

@@ -1,0 +1,5 @@
+version,commit,date,device,firmware,filesystem,scan_mode,measurement_class,indexed_nodes,rss_mib,peak_rss_mib,swap_mib,threads,cache_mib,base_index_bytes,journal_bytes,journal_records,source,notes
+First functional version,,,XF40H,AURKNIX,,,historical,,58.87,62.10546875,0,,4.0,,,,docs/ROCKNIX.md; user historical summary,VmRSS 60284 KiB; VmHWM 63596 KiB; cache size approximate
+Alpha 4,,,XF40H,,,,historical,,95.89,,,,,,,,User historical summary,RSS reported in MiB; other conditions unavailable
+Alpha 5,,,XF40H,,,,historical,,89.24,,,,,,,,User historical summary,RSS reported in MiB; other conditions unavailable
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,,historical,,63.69,63.69140625,0,2,22.4,,,,User historical summary,VmRSS and VmHWM 65220 KiB; cache size approximate

@@ -1,0 +1,6 @@
+version,commit,date,device,firmware,filesystem,scan_mode,measurement_class,cache_load_ms,first_map_ms,reopen_min_ms,reopen_max_ms,full_scan_ms,incremental_ms,start_event,end_event,source,notes
+First functional version,,,XF40H,AURKNIX,,,historical,596,,,,,,Cache load start,Cache loaded,docs/ROCKNIX.md,After reboot
+Early builds (unspecified),,,XF40H,AURKNIX,,,historical,,,2000,3000,,,Tools launch,Reopen observed,docs/ROCKNIX.md,Approximate range; different timing boundary from first map
+First functional version,,,XF40H,AURKNIX,,,historical,,,,,,2489,Incremental update start,Incremental update complete,docs/ROCKNIX.md,Initial scan exceeded 99 s without recorded completion
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Smart,historical,,5500,,,,,Interface appears,Map visible,User historical summary,Approximate timing; same reported for Manual
+0.1.0-alpha.6,,,XF40H,ROCKNIX/AURKNIX,,Manual,historical,,5500,,,,,Interface appears,Map visible,User historical summary,Approximate timing; same reported for Smart

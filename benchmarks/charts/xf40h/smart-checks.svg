@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="355" viewBox="0 0 1000 355" role="img">
+<title>Smart checks — XF40H</title>
+<desc>Bars show recorded measurements only. Blue denotes historical observations; teal denotes controlled benchmarks.</desc>
+<rect width="100%" height="100%" rx="10" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" fill="#17263b">
+<text x="24" y="35" font-size="23" font-weight="bold">Smart checks · XF40H</text>
+<text x="24" y="61" font-size="14" fill="#45566c">checks · linear scale · Missing values omitted</text>
+<path d="M380.00 92 V290" stroke="#d8e0ea"/>
+<text x="380.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">0</text>
+<path d="M471.00 92 V290" stroke="#d8e0ea"/>
+<text x="471.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">200</text>
+<path d="M562.00 92 V290" stroke="#d8e0ea"/>
+<text x="562.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">400</text>
+<path d="M653.00 92 V290" stroke="#d8e0ea"/>
+<text x="653.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">600</text>
+<path d="M744.00 92 V290" stroke="#d8e0ea"/>
+<text x="744.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">800</text>
+<path d="M835.00 92 V290" stroke="#d8e0ea"/>
+<text x="835.00" y="309" text-anchor="middle" font-size="11" fill="#45566c">1,000</text>
+<text x="24" y="117" font-size="14">0.1.0-alpha.6 · Startup unchanged</text>
+<rect x="380" y="100" width="2.00" height="23" rx="3" fill="#2864b4"/>
+<text x="388.45" y="117" font-size="13" font-weight="bold">1</text>
+<text x="24" y="155" font-size="14">0.1.0-alpha.6 · Ports incomplete branch recovery</text>
+<rect x="380" y="138" width="239.33" height="23" rx="3" fill="#2864b4"/>
+<text x="627.33" y="155" font-size="13" font-weight="bold">526</text>
+<text x="24" y="193" font-size="14">0.1.0-alpha.6 · Startup unchanged after recovery</text>
+<rect x="380" y="176" width="2.00" height="23" rx="3" fill="#2864b4"/>
+<text x="388.45" y="193" font-size="13" font-weight="bold">1</text>
+<text x="24" y="231" font-size="14">0.1.0-alpha.6 · Shallow change in x1</text>
+<rect x="380" y="214" width="2.00" height="23" rx="3" fill="#2864b4"/>
+<text x="388.91" y="231" font-size="13" font-weight="bold">2</text>
+<text x="24" y="269" font-size="14">0.1.0-alpha.6 · Second shallow Ports change</text>
+<rect x="380" y="252" width="2.00" height="23" rx="3" fill="#2864b4"/>
+<text x="388.91" y="269" font-size="13" font-weight="bold">2</text>
+<rect x="24" y="329" width="12" height="12" rx="2" fill="#2864b4"/>
+<text x="42" y="339" font-size="12">Historical observation</text>
+<rect x="205" y="329" width="12" height="12" rx="2" fill="#087c70"/>
+<text x="223" y="339" font-size="12">Controlled benchmark</text>
+</g></svg>

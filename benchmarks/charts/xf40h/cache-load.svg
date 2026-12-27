@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="203" viewBox="0 0 1000 203" role="img">
+<title>Cache load time — XF40H</title>
+<desc>Bars show recorded measurements only. Blue denotes historical observations; teal denotes controlled benchmarks.</desc>
+<rect width="100%" height="100%" rx="10" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" fill="#17263b">
+<text x="24" y="35" font-size="23" font-weight="bold">Cache load time · XF40H</text>
+<text x="24" y="61" font-size="14" fill="#45566c">ms · linear scale · Missing values omitted</text>
+<path d="M380.00 92 V138" stroke="#d8e0ea"/>
+<text x="380.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">0</text>
+<path d="M471.00 92 V138" stroke="#d8e0ea"/>
+<text x="471.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">200</text>
+<path d="M562.00 92 V138" stroke="#d8e0ea"/>
+<text x="562.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">400</text>
+<path d="M653.00 92 V138" stroke="#d8e0ea"/>
+<text x="653.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">600</text>
+<path d="M744.00 92 V138" stroke="#d8e0ea"/>
+<text x="744.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">800</text>
+<path d="M835.00 92 V138" stroke="#d8e0ea"/>
+<text x="835.00" y="157" text-anchor="middle" font-size="11" fill="#45566c">1,000</text>
+<text x="24" y="117" font-size="14">First functional version</text>
+<rect x="380" y="100" width="271.18" height="23" rx="3" fill="#2864b4"/>
+<text x="659.18" y="117" font-size="13" font-weight="bold">596</text>
+<rect x="24" y="177" width="12" height="12" rx="2" fill="#2864b4"/>
+<text x="42" y="187" font-size="12">Historical observation</text>
+<rect x="205" y="177" width="12" height="12" rx="2" fill="#087c70"/>
+<text x="223" y="187" font-size="12">Controlled benchmark</text>
+</g></svg>

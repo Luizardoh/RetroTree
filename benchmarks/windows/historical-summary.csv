@@ -1,0 +1,6 @@
+project_phase,commit,date,device,firmware,filesystem,measurement_class,scenario,files,metric,value,unit,statistic,source,notes
+Phase 2,,,Windows x64,,,controlled,Initial scan,1000,scan_time,168.537,ms,median of 3,benchmarks/phase2-windows.md,Release; OS cache uncontrolled
+Phase 2,,,Windows x64,,,controlled,Initial scan,10000,scan_time,547.902,ms,median of 3,benchmarks/phase2-windows.md,Release; OS cache uncontrolled
+Phase 2,,,Windows x64,,,controlled,Initial scan,100000,scan_time,9684.648,ms,median of 3,benchmarks/phase2-windows.md,Release; OS cache uncontrolled
+Phase 5,,,Windows x64,,,controlled,Localized branch update,1200,elapsed_time,46.684,ms,median of 3,benchmarks/phase5-local-windows.md,Temporary fixture; 203 entries observed
+Phase 5,,,Windows x64,,,controlled,Full scanner/cache open,1200,elapsed_time,118.257,ms,median of 3,benchmarks/phase5-local-windows.md,Temporary fixture; 1209 entries observed

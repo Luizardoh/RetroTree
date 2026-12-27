@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="241" viewBox="0 0 1000 241" role="img">
+<title>Cache size — XF40H</title>
+<desc>Bars show recorded measurements only. Blue denotes historical observations; teal denotes controlled benchmarks.</desc>
+<rect width="100%" height="100%" rx="10" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" fill="#17263b">
+<text x="24" y="35" font-size="23" font-weight="bold">Cache size · XF40H</text>
+<text x="24" y="61" font-size="14" fill="#45566c">MiB · linear scale · Missing values omitted</text>
+<path d="M380.00 92 V176" stroke="#d8e0ea"/>
+<text x="380.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">0</text>
+<path d="M471.00 92 V176" stroke="#d8e0ea"/>
+<text x="471.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">10</text>
+<path d="M562.00 92 V176" stroke="#d8e0ea"/>
+<text x="562.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">20</text>
+<path d="M653.00 92 V176" stroke="#d8e0ea"/>
+<text x="653.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">30</text>
+<path d="M744.00 92 V176" stroke="#d8e0ea"/>
+<text x="744.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">40</text>
+<path d="M835.00 92 V176" stroke="#d8e0ea"/>
+<text x="835.00" y="195" text-anchor="middle" font-size="11" fill="#45566c">50</text>
+<text x="24" y="117" font-size="14">First functional version</text>
+<rect x="380" y="100" width="36.40" height="23" rx="3" fill="#2864b4"/>
+<text x="424.40" y="117" font-size="13" font-weight="bold">4</text>
+<text x="24" y="155" font-size="14">0.1.0-alpha.6</text>
+<rect x="380" y="138" width="203.84" height="23" rx="3" fill="#2864b4"/>
+<text x="591.84" y="155" font-size="13" font-weight="bold">22.4</text>
+<rect x="24" y="215" width="12" height="12" rx="2" fill="#2864b4"/>
+<text x="42" y="225" font-size="12">Historical observation</text>
+<rect x="205" y="215" width="12" height="12" rx="2" fill="#087c70"/>
+<text x="223" y="225" font-size="12">Controlled benchmark</text>
+</g></svg>
