@@ -619,7 +619,7 @@ La evidencia justifica estudiar una política específica para Ports. No demuest
 
 - Aplicar la política inicialmente a `/roms/ports/` y `/roms2/ports/`, cuando existan.
 - Tratar los subdirectorios inmediatos como paquetes o unidades lógicas durante las comprobaciones automáticas de Smart.
-- Realizar una indexación profunda en el primer escaneo sin caché válida y conservar el índice interno completo de cada instalación.
+- Con «Deep scan in Ports» habilitado, realizar una indexación profunda en el primer escaneo sin caché válida y conservar el índice interno completo de cada instalación.
 - Priorizar las comprobaciones superficiales de metadatos de cada paquete y evitar recorridos profundos automáticos innecesarios durante el arranque.
 - Indexar completamente los paquetes nuevos y retirar del índice los paquetes eliminados.
 - Realizar actualizaciones localizadas ante cambios observables.
@@ -628,6 +628,45 @@ La evidencia justifica estudiar una política específica para Ports. No demuest
 #### Consideración para la evaluación
 
 Una comprobación superficial puede no detectar cambios internos que no alteren los metadatos observados del paquete. La política y sus límites de frescura quedan sujetos a evaluación.
+
+#### Arquitectura propuesta de caché segmentada
+
+Separar conceptualmente el índice persistente por raíz o volumen autorizado en dos componentes.
+
+- **Índice principal** — Directorios y archivos convencionales de ROMs, archivos directamente en Ports y nodos agregados de las instalaciones. Conservar tamaños lógicos y físicos acumulados, metadatos, observaciones y estados de completitud necesarios para el mapa principal.
+- **Índice secundario de Ports** — Descendientes detallados, metadatos individuales e información para navegación, visualización y comprobaciones localizadas. Persistencia independiente cuando el escaneo profundo esté habilitado.
+
+#### Inicialización y carga asíncrona
+
+- Cargar primero el índice principal y presentar el mapa tan pronto como esté disponible. Habilitar navegación e interacción desde ese momento.
+- Si «Deep scan in Ports» está habilitado, cargar el índice secundario en segundo plano sin bloquear la interfaz.
+- Integrar los detalles disponibles sin reiniciar la interfaz ni perder ubicación, selección o foco.
+- Evaluar si una solicitud de explorar una instalación aún no disponible debe priorizar su carga o indexación.
+
+#### Configuración desactivada
+
+- Mantener únicamente la representación agregada persistente de las instalaciones.
+- Evaluar la exploración interna bajo demanda mediante índices temporales o un mecanismo equivalente.
+- Evaluar la eliminación segura de la caché detallada al desactivar la opción, sin afectar archivos reales de Ports.
+
+#### Coherencia y seguridad por evaluar
+
+- Evitar duplicar tamaños entre índices y garantizar la coherencia de los agregados con sus descendientes.
+- Definir identidad, generación o revisión para detectar inconsistencias entre componentes y evaluar la recuperación ante interrupciones durante sus actualizaciones.
+- Distinguir un índice secundario aún no cargado de una rama incompleta o corrupta.
+- Mantener las garantías de revalidación y reconciliación de operaciones destructivas.
+- Evitar copias completas innecesarias del índice en memoria y mantener la compatibilidad con múltiples raíces y volúmenes.
+- Evaluar la compactación independiente de los diarios y diseñar una migración segura desde el formato de caché actual.
+
+#### Objetivos de rendimiento y medición
+
+El objetivo es que habilitar el escaneo profundo de Ports no aumente significativamente el tiempo hasta el primer mapa visible. Medir por separado el tiempo de carga del índice principal, el tiempo hasta el primer mapa visible, el tiempo de carga del índice secundario, la RAM durante la carga concurrente, el tamaño de ambas cachés, la latencia de navegación durante la carga secundaria y el coste de reconciliación y compactación.
+
+#### Advertencia de configuración propuesta
+
+La advertencia de «Deep scan in Ports» deberá indicar el posible mayor consumo de RAM, almacenamiento y tiempo de procesamiento en segundo plano. No se establecerá una penalización fija de inicialización sin mediciones.
+
+Esta ampliación permanece en evaluación. No asigna versión objetivo ni modifica el formato RTCACHE3 o la planificación de estabilización.
 
 ## Historial de incidencias resueltas
 
