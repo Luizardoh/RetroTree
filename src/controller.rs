@@ -33,6 +33,14 @@ fn slot(direction: Direction) -> usize {
     }
 }
 
+fn trace(id: u32, source: &str, direction: Direction, down: bool) {
+    if std::env::var_os("RETROTREE_INPUT_TRACE").is_some() {
+        eprintln!(
+            "RETROTREE_INPUT_TRACE device={id} source={source} direction={direction:?} down={down}"
+        );
+    }
+}
+
 impl NavigationEdges {
     fn source(
         &mut self,
@@ -52,10 +60,22 @@ impl NavigationEdges {
         let is_down = device.sources[index] != 0;
         if !was_down && is_down {
             device.repeat_at = Some(Instant::now() + Duration::from_millis(350));
+            trace(
+                id,
+                if source == 1 { "dpad" } else { "left_stick" },
+                direction,
+                true,
+            );
             Some(direction)
         } else {
             if was_down && !is_down {
                 device.repeat_at = None;
+                trace(
+                    id,
+                    if source == 1 { "dpad" } else { "left_stick" },
+                    direction,
+                    false,
+                );
             }
             None
         }
@@ -114,6 +134,12 @@ impl NavigationEdges {
             }
         });
         device.stick = selected;
+        if previous != selected && std::env::var_os("RETROTREE_INPUT_TRACE").is_some() {
+            eprintln!(
+                "RETROTREE_INPUT_TRACE device={id} source=axis_transition x={} y={} from={previous:?} to={selected:?}",
+                device.x, device.y
+            );
+        }
         let released = previous
             .filter(|old| Some(*old) != selected)
             .and_then(|old| self.source(id, old, 2, false));
@@ -142,6 +168,11 @@ impl NavigationEdges {
                     Direction::Left,
                     Direction::Right,
                 ][index];
+                if std::env::var_os("RETROTREE_INPUT_TRACE").is_some() {
+                    eprintln!(
+                        "RETROTREE_INPUT_TRACE device={id} source=repeat direction={direction:?}"
+                    );
+                }
                 result.push((id, direction));
                 device.repeat_at = Some(now + Duration::from_millis(120));
             }
