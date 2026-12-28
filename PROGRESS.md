@@ -484,3 +484,10 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - En Windows pasaron cargo fmt --all -- --check, Clippy del workspace con -D warnings, pruebas de todos los targets (143, incluidas 57 del Manager), build debug y release con --offline --locked. El smoke SDL de demostración 720×720 con driver dummy terminó correctamente.
 - Se conserva la validación física M2 pendiente en XF40H. Faltan compilación y ABI ARM64 nativas, prueba de red real, instalación y recuperación en hardware. El chequeo de espacio del almacén solo está activo en Linux.
 - No se añadieron dependencias. Cargo.lock y la comprobación de versión del workflow reflejan únicamente la nueva versión del Manager. No se hizo push, publicación ni integración con la rama principal. Véase docs/MANAGER.md para auditoría, riesgos y procedimiento.
+
+
+### Manager — pruebas de versiones del Analizador
+
+- La prueba de actualización compara una instalación anterior con retrotree::VERSION mediante la selección SemVer y el planificador real. La consistencia de versión del Manager con el workflow se comprueba por separado.
+- Se añaden regresiones para alpha.6, alpha.6.5, alpha.6.5.1, identificadores numéricos posteriores y alpha.7. No cambian el código funcional ni las versiones.
+- Validación Windows con dependencias bloqueadas y offline. La prueba física en XF40H y el workflow ARM64 siguen pendientes.
