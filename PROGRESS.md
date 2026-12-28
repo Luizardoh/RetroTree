@@ -519,3 +519,8 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - Ante externo.bin creado por SSH después de indexar original.bin, el backend rechazó la eliminación por discrepancia de metadatos. Ambos archivos permanecieron intactos. La reconciliación mostró los dos sin reescaneo manual; el segundo intento eliminó el directorio y SSH confirmó su ausencia.
 - El worker registra los objetivos intentados antes de llamar al backend y reconcilia los padres afectados incluso tras un rechazo. Esta actualización posterior a una operación funciona en Manual y es independiente de las verificaciones automáticas ordinarias de Smart.
 - RT-009 queda validada físicamente en los escenarios evaluados. La prueba no certifica exhaustivamente la seguridad ni cierra otras incidencias.
+### Manager — pruebas de versiones del Analizador
+
+- La prueba de actualización compara una instalación anterior con retrotree::VERSION mediante la selección SemVer y el planificador real. La consistencia de versión del Manager con el workflow se comprueba por separado.
+- Se añaden regresiones para alpha.6, alpha.6.5, alpha.6.5.1, identificadores numéricos posteriores y alpha.7. No cambian el código funcional ni las versiones.
+- Validación Windows con dependencias bloqueadas y offline. La prueba física en XF40H y el workflow ARM64 siguen pendientes. Se incorporó a main desde `manager/m2-online` mediante el commit de pruebas `6bebcec`, sin traer las funciones M2 de esa rama.

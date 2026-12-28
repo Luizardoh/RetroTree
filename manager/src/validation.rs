@@ -107,11 +107,77 @@ mod tests {
         assert!(is_newer("bad", "1.0.0").is_err());
     }
     #[test]
-    fn installed_alpha_two_recognizes_analyzer_alpha_six_point_five_as_update() {
-        assert!(is_newer("0.1.0-alpha.6.5", "0.1.0-alpha.2").unwrap());
-        assert!(!is_newer("0.1.0-alpha.2", "0.1.0-alpha.6.5").unwrap());
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.1");
-        assert_eq!(retrotree::VERSION, "0.1.0-alpha.6.5");
+    fn older_installation_recognizes_current_analyzer_as_update() {
+        let installed = "0.1.0-alpha.2";
+        let current = retrotree::VERSION;
+        assert!(is_newer(current, installed).unwrap());
+        assert!(!is_newer(installed, current).unwrap());
+        let packages = [
+            package(installed, Origin::Local),
+            package(current, Origin::Release),
+        ];
+        assert_eq!(newest(&packages, &Channel::Alpha).unwrap().version, current);
+        assert!(
+            crate::planning::plan(
+                crate::contracts::Operation::Update,
+                [crate::planning::FileState::Owned; 5],
+                Some(installed),
+                Some(current),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn package_versions_are_valid_and_manager_version_matches_workflow() {
+        let manager = env!("CARGO_PKG_VERSION");
+        assert!(Version::parse(retrotree::VERSION).is_ok());
+        assert!(Version::parse(manager).is_ok());
+        let workflow = include_str!("../../.github/workflows/rocknix-arm64.yml");
+        let check = format!(
+            "require_equal \"RetroTree Manager Cargo version\" \"$manager_version\" \"{manager}\""
+        );
+        assert!(workflow.lines().any(|line| line.trim() == check));
+    }
+
+    #[test]
+    fn multicomponent_alpha_updates_use_semver_precedence() {
+        use crate::{
+            contracts::Operation,
+            planning::{FileState, plan},
+        };
+        let versions = [
+            "0.1.0-alpha.6",
+            "0.1.0-alpha.6.5",
+            "0.1.0-alpha.6.5.1",
+            "0.1.0-alpha.6.5.2",
+            "0.1.0-alpha.6.5.10",
+            "0.1.0-alpha.6.6",
+            "0.1.0-alpha.7",
+        ];
+        for (i, installed) in versions.iter().enumerate() {
+            for (j, candidate) in versions.iter().enumerate() {
+                assert_eq!(is_newer(candidate, installed).unwrap(), j > i);
+                assert_eq!(
+                    plan(
+                        Operation::Update,
+                        [FileState::Owned; 5],
+                        Some(installed),
+                        Some(candidate)
+                    )
+                    .is_ok(),
+                    j > i
+                );
+            }
+        }
+        let packages: Vec<_> = versions
+            .iter()
+            .map(|v| package(v, Origin::Release))
+            .collect();
+        assert_eq!(
+            newest(&packages, &Channel::Alpha).unwrap().version,
+            "0.1.0-alpha.7"
+        );
     }
     #[test]
     fn digest_and_bounds() {
