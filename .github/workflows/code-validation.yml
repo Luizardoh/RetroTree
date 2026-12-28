@@ -41,6 +41,7 @@ jobs:
             linux-cargo-
       - name: Format, lint, and test
         run: |
+          python3 scripts/test_verify_distribution_versions.py
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --all-targets --locked

@@ -1,5 +1,16 @@
 # RetroTree — progreso y registro de decisiones
 
+### Validación de versiones para publicación y distribución
+
+- Eliminadas las expectativas fijas de versión del Analizador y del Manager en el workflow Experimental ROCKNIX ARM64. La validación compartida deriva el Analizador de una referencia tag SemVer al publicar y usa `Cargo.toml` para builds experimentales sin tag. La versión del Manager procede de `manager/Cargo.toml` en ambos casos.
+- Añadida la comprobación cruzada entre Cargo, `--version` de ambos ejecutables, el nombre y manifiesto del paquete del Analizador, y el nombre del ZIP offline y digest del paquete incluido en su manifiesto de administración.
+- Conservadas las comprobaciones existentes de ELF, SDL2, glibc, dependencias dinámicas, archivos de distribución y SHA-256. No se cambió ninguna versión.
+- Añadidas pruebas Python sin dependencias externas para tags concordantes, builds experimentales y rechazo de tags que no coinciden con Cargo. Eliminada la prueba del Manager que acoplaba su versión a una cadena literal del workflow.
+- Auditoría de los workflows y scripts de empaquetado: no quedan expectativas de versión de producto codificadas en validaciones. Los ejemplos y fixtures restantes son ilustrativos o datos de prueba.
+- Validación local Windows x64: `python scripts/test_verify_distribution_versions.py` (5 pruebas), `python -m py_compile`, `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace --all-targets` (154 pruebas) y `cargo build --offline --locked --workspace` pasaron.
+- Se ejecutó el verificador con ambos binarios Windows y artefactos temporales que modelan los manifiestos y el ZIP offline. Cargo, ambas salidas `--version`, el manifiesto del Analizador, la versión Manager y el digest del paquete coincidieron. No se generó un paquete ARM64 real. La ejecución de los workflows Linux x86_64/ARM64 queda pendiente.
+- Versiones conservadas: Analizador `0.1.0-alpha.6.5.2`; Manager `0.1.0-alpha.1`. Sin push, cambios de tags ni publicación.
+
 ### Alpha 6.5.2 — diagnóstico y corrección de referencias locales de Ports
 
 - En XF40H se confirmó dos veces el panic `Index::relative_path` → `App::draw`, una con caché anterior y otra con caché nueva. Los IDs observados excedían el índice consultado (`25288/25287` y `18785/18769`), así que la regeneración no era una solución.

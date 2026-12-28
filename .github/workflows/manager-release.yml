@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag, e.g. v0.1.0-alpha.1
+        description: Existing version tag, e.g. vX.Y.Z
         required: true
         type: string
       title:

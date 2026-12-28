@@ -69,15 +69,12 @@ jobs:
           cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/sdl-build" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF
           cmake --build "$RUNNER_TEMP/sdl-build" --target SDL2 --parallel 4
       - name: Verify ELF and package
+        env:
+          BUILD_REF: ${{ inputs.ref || github.ref }}
         run: |
           fail() { echo "FAIL: $*" >&2; exit 1; }
           require_file() {
             if [[ ! -f "$1" ]]; then fail "$2 is missing: $1"; fi
-          }
-          require_equal() {
-            if [[ "$2" != "$3" ]]; then
-              fail "$1 mismatch: expected '$3', got '$2'"
-            fi
           }
           require_archive_entry() {
             if ! grep -Fq -- "$2" "$1"; then
@@ -152,8 +149,6 @@ jobs:
             fail "could not read RetroTree Manager Cargo version"
           fi
           package="retrotree-v${analyzer_version}-rocknix-arm64.tar.gz"
-          require_equal "RetroTree analyzer Cargo version" "$analyzer_version" "0.1.0-alpha.6.5.1"
-          require_equal "RetroTree Manager Cargo version" "$manager_version" "0.1.0-alpha.1"
           require_file "target/manager-distribution/${package}" "RetroTree analyzer package"
           require_file "target/manager-distribution/${package}.sha256" "RetroTree analyzer checksum"
           if ! (cd target/manager-distribution && sha256sum -c "${package}.sha256"); then
@@ -170,23 +165,13 @@ jobs:
           require_archive_entry "$archive_listing" "retrotree-manager/CHANGELOG.md"
           require_archive_entry "$archive_listing" "retrotree-manager/RetroTree-CHANGELOG.md"
 
-          manifest=target/rocknix/analyzer-package-manifest.json
-          if ! tar -xOzf "target/manager-distribution/${package}" manifest.json > "$manifest"; then
-            fail "could not read manifest.json from RetroTree analyzer package"
-          fi
-          if ! python3 - "$manifest" "$analyzer_version" <<'PY'
-          import json
-          from pathlib import Path
-          import sys
-          manifest_path, expected = sys.argv[1:]
-          actual = json.loads(Path(manifest_path).read_text(encoding="utf-8"))["version"]
-          if actual != expected:
-              print(f"FAIL: analyzer package manifest version mismatch: expected '{expected}', got '{actual}'", file=sys.stderr)
-              raise SystemExit(1)
-          print(f"PASS analyzer package manifest version {actual}")
-          PY
-          then
-            fail "RetroTree analyzer package manifest validation failed"
+          if ! python3 scripts/verify-distribution-versions.py \
+            --ref "$BUILD_REF" \
+            --analyzer "$binary" \
+            --manager "$manager" \
+            --analyzer-package "target/manager-distribution/${package}" \
+            --manager-archive "$offline_zip"; then
+            fail "Cargo, executable, and distribution version validation failed"
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, Node 24
         with:

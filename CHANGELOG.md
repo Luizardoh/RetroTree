@@ -12,6 +12,7 @@ Alpha builds are experimental and do not constitute the first official public Be
 ### Fixed
 - Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
+- Derive release analyzer expectations from the selected tag and experimental expectations from Cargo, then verify Cargo, executable, and distribution versions without coupling the Manager version to the analyzer.
 
 ## [0.1.0-alpha.6.5.2] - Candidate, not published
 

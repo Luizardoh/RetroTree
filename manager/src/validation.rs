@@ -129,15 +129,10 @@ mod tests {
     }
 
     #[test]
-    fn package_versions_are_valid_and_manager_version_matches_workflow() {
+    fn package_component_versions_are_valid() {
         let manager = env!("CARGO_PKG_VERSION");
         assert!(Version::parse(retrotree::VERSION).is_ok());
         assert!(Version::parse(manager).is_ok());
-        let workflow = include_str!("../../.github/workflows/rocknix-arm64.yml");
-        let check = format!(
-            "require_equal \"RetroTree Manager Cargo version\" \"$manager_version\" \"{manager}\""
-        );
-        assert!(workflow.lines().any(|line| line.trim() == check));
     }
 
     #[test]

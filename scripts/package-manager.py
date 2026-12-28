@@ -81,7 +81,7 @@ def main():
         mgr.mkdir()
         shutil.copyfile(args.manager, mgr / "retrotree-manager")
         shutil.copyfile("packaging/rocknix/RetroTree Manager.sh", root / "RetroTree Manager.sh")
-        # Keep changelogs outside the analyzer TAR so Manager alpha.1's strict
+        # Keep changelogs outside the analyzer TAR so the Manager's strict
         # package manifest and installed file set remain compatible.
         shutil.copyfile("manager/CHANGELOG.md", mgr / "CHANGELOG.md")
         shutil.copyfile("CHANGELOG.md", mgr / "RetroTree-CHANGELOG.md")
