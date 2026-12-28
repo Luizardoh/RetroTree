@@ -46,7 +46,9 @@ La candidata `0.1.0-alpha.6.5` consolida la compactación adaptativa de la Fase 
 
 ### Alpha 6.5.1 — estabilización correctiva candidata
 
-La validación física de Alpha 6.5 en XF40H reveló RT-018–RT-023. Se propone Alpha 6.5.1 para recuperar la coherencia de tamaños y completitud, la reutilización de caché, la exploración de Ports y la navegación. Las causas siguen en investigación.
+La validación física de Alpha 6.5 en XF40H reveló RT-018–RT-023. El candidato `0.1.0-alpha.6.5.1` corrige dos causas confirmadas de RT-021/RT-022: la interfaz consultaba el índice agregado en lugar de la vista compuesta de Ports y la cancelación de la carga perdía el historial de navegación. Los segmentos secundarios corruptos o truncados ahora se reconstruyen desde la instalación elegida sin descartar la caché principal. Smart conserva sin cambios completos las ramas con entradas `Boundary` o `Unknown` estables y evita reintentar una actualización superficial que no puede aplicar esos tipos. RT-018, el `0 B` observado en RT-020 y la repetición derecha de RT-023 siguen pendientes de evidencia concluyente.
+
+Las fixtures automatizadas comprueban contenido en Mapa y Lista, retorno después de carga/cancelación, recuperación desde un segmento corrupto y estabilidad de tamaños agregados antes y después de explorar y reabrir. El formato RTCACHE4/v2 y los segmentos RTC/1 no cambian, por lo que Alpha 6.5.1 conserva compatibilidad con la caché de Alpha 6.5. La validación Linux ARM64 y la física en XF40H quedan pendientes.
 
 El avance hacia Alpha 7 queda temporalmente suspendido hasta validar físicamente la corrección en XF40H. Se conservan las asignaciones y el alcance existentes de Alpha 7, Alpha 8 y Alpha 9. No se trasladan automáticamente sus incidencias a Alpha 6.5.1.
 

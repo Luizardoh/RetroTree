@@ -1,6 +1,6 @@
 # Diagnóstico de inicio y mantenimiento de caché
 
-Estado: Fase A implementada y Fase B en implementación local para la candidata `0.1.0-alpha.6.5`. Las comprobaciones disponibles se han ejecutado en Windows. Linux ARM64 y la verificación física de esta candidata siguen pendientes. No hay commit, push, tag ni publicación.
+Estado: Alpha 6.5.1 incorpora correcciones de navegación y recuperación derivada para Ports, con fixtures Windows aprobadas. El formato RTCACHE4/v2 y el formato de segmentos RTC/1 se mantienen. Linux ARM64 y la validación física en XF40H siguen pendientes. No hay push, tag ni publicación.
 
 ## Diagnóstico del RTC de XF40H
 
@@ -85,27 +85,55 @@ El índice principal seguiría siendo la fuente inmediata del mapa y no depender
 - Interrupción de escritura de segmento, recuperación tras fallo de persistencia, presión de espacio y comportamiento de desconexión física requieren pruebas adicionales. El guardado atómico conserva el segmento previo hasta reemplazo, y un segmento con scope/generación incorrectos se rechaza.
 - Pendiente validación en Linux ARM64 y hardware XF40H de tiempos de arranque, primera regeneración, compactación adaptativa, uso de RAM, entrada/salida de Ports, cancelación y actualización/desinstalación de ramas.
 
+## Diagnóstico de regresiones de Alpha 6.5.1
+
+El índice principal agrega cada instalación de Ports y conserva su tamaño real. El worker también produce una vista compuesta temporal con los descendientes detallados. La interfaz antes prefería el índice de la sesión principal aunque ya existiera esa vista, así que el usuario entraba en una instalación sin que Mapa o Lista encontraran descendientes. La interfaz ahora prioriza el snapshot activo. Una prueba de UI abre una instalación con segmento profundo persistido y verifica contenido en ambas vistas y retorno mediante B.
+
+La cancelación de `LoadPortsDetails` antes no guardaba un checkpoint del navegador. Al terminar el worker, la reconciliación contra el índice principal eliminaba el historial, y la siguiente B abría el menú. Alpha 6.5.1 conserva el checkpoint al iniciar la carga. Una prueba de UI cancela desde Ports y confirma que B vuelve primero a la raíz global, conservando el orden esperado.
+
+Los segmentos Ports son datos derivados. Si el archivo secundario está truncado o su frame/checksum/datos son inválidos, Alpha 6.5.1 lo trata como ausente y vuelve a escanear solo la instalación solicitada. Errores de acceso al directorio, enlaces simbólicos, rutas fuera de caché y cancelación siguen propagándose. Una fixture temporal corrompe el segmento secundario, reabre RTCACHE4, reconstruye el detalle y verifica que el agregado principal y su completitud permanezcan correctos.
+
+El escáner marca `Boundary` y `Unknown` incompletos porque no puede asegurar el contenido ni los tamaños que contienen. Smart antes intentaba re-aplicar una lista inmediata estable con esas entradas como si fuera una actualización corriente, lo cual falla en validación y podía repetir la recuperación. Ahora deja esa rama incompleta, registra el motivo y sigue con directorios recuperables. No cambia el criterio de completitud ni atraviesa puntos de montaje. Las fixtures Windows verifican la clasificación de esas entradas, pero no simulan un límite de volumen Linux real.
+
+Los tamaños agregados se verificaron con dos instalaciones, una carpeta convencional fuera de Ports y los modos de profundidad activado/desactivado, antes y después de cargar el detalle y tras reabrir la caché. En esas fixtures no hubo cambios de tamaño ni doble contabilización. La discrepancia física RT-018 aún carece de un conjunto de rutas y tamaños esperados/observados, por lo que permanece abierta.
+
+`Session.disk_bytes` es el tamaño del archivo RTCACHE4 principal, no la suma de los segmentos Ports. La inspección SSH confirmó 2,6 MiB + 4,0 MiB de segmentos y no confirmó pérdida física. Aún hace falta capturar la pantalla/log de un arranque que muestre 0 B para explicar la observación RT-020.
+
+### Trazas de diagnóstico opcionales
+
+- `RETROTREE_SMART_TRACE=1` informa comprobaciones, razones, duración y hasta 32 incidencias de escaneo por recorrido.
+- `RETROTREE_PORTS_TRACE=1` informa si falta un segmento, si su identidad/generación no coincide, si es inválido o si se cargó.
+- `RETROTREE_INPUT_TRACE=1` informa transiciones D-Pad/stick y los disparos del temporizador de repetición. No altera umbrales ni controles.
+- `RETROTREE_STARTUP_TRACE=1` conserva las etapas de inicio, carga de caché, primer mapa y resultado del worker.
+
+La repetición derecha observada físicamente sigue abierta. Sin la traza no se puede distinguir repetición esperada de una dirección sostenida, un stick por encima del umbral, eventos de D-Pad o foco movido por otro flujo.
+
 ## Validaciones y límites
 
-En Windows, con dependencias bloqueadas y offline, pasaron `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace --all-targets` (134 pruebas), `cargo build --offline --locked --workspace` y `cargo build --offline --locked --workspace --release`. Las pruebas usan fixtures temporales. La compilación Linux/ARM64, el workflow ROCKNIX y las mediciones físicas de Alpha 6.5 siguen pendientes.
+La validación de Alpha 6.5.1 se registra en PROGRESS.md al completar la ejecución local. Los fixtures destructivos y de persistencia usan directorios temporales. Windows no acredita compilación Linux x86_64, ABI ARM64 ni comportamiento en la XF40H.
 
 ### Procedimiento físico pendiente para XF40H
 
-Primero se necesita un binario ARM64 de Alpha 6.5 obtenido mediante compilación local en Linux o un artefacto de CI autorizado. No reemplazar manualmente archivos de instalación desde una sesión de diagnóstico. Antes de cada ejecución, cerrar RetroTree y comprobar que no queda una instancia activa. Las trazas se mantienen en la tarjeta y no requieren telemetría.
+Se necesita un binario ARM64 de Alpha 6.5.1 obtenido mediante compilación local en Linux o un artefacto autorizado de Experimental ROCKNIX ARM64. Alpha 6 no incluye las nuevas trazas, así que la medición exige Alpha 6.5.1. No reemplazar manualmente archivos de instalación desde una sesión de diagnóstico. Antes de cada ejecución, cerrar RetroTree y comprobar que no queda una instancia activa. Las trazas se mantienen en la tarjeta y no requieren telemetría.
 
 ```sh
 mkdir -p /storage/.config/retrotree/diagnostics
 pgrep -x retrotree >/dev/null && echo "RetroTree ya está ejecutándose" && exit 1
-RETROTREE_STARTUP_TRACE=1 RUST_BACKTRACE=full \
+RETROTREE_STARTUP_TRACE=1 RETROTREE_SMART_TRACE=1 \
+RETROTREE_PORTS_TRACE=1 RETROTREE_INPUT_TRACE=1 RUST_BACKTRACE=full \
   /storage/.config/modules/RetroTree.sh \
-  > /storage/.config/retrotree/diagnostics/alpha65-first-open.log 2>&1 &
+  > /storage/.config/retrotree/diagnostics/alpha651-ports.log 2>&1 &
 echo $!
 ```
 
-La primera apertura con caché Alpha 6 es deliberadamente incompatible y debe regenerarla. Esperar a que el escaneo termine y cerrar normalmente. Confirmar que el log contiene `legacy_cache_regeneration_started`, `cache_initial_scan_complete`, y `first_treemap_draw_complete` / `first_treemap_present_call_complete`. En las aperturas posteriores también aparecerán `cache_base_decode_complete` y `cache_journal_replay_complete`. No interrumpir esa primera regeneración como parte de una prueba normal.
+No lanzar otra instancia mientras este PID siga activo. Desde otra sesión SSH se puede comprobar con `pgrep -af retrotree`. Cerrar normalmente con los controles de RetroTree, confirmar que `pgrep -af retrotree` ya no muestra una aplicación activa y entonces guardar el archivo. Para copiarlo a la PC, usar `scp root@<IP-XF40H>:/storage/.config/retrotree/diagnostics/alpha651-ports.log .`.
+
+La traza de Smart muestra rutas, razones, duración y hasta 32 errores por exploración. `RETROTREE_PORTS_TRACE` muestra carga, ausencia, corrupción o discrepancia de generación de segmentos. `RETROTREE_INPUT_TRACE` registra los cambios de dirección analógicos con valores X/Y, las transiciones de D-Pad/stick y cada repetición programada. Un `source=repeat` es el repetidor interno de 350 ms iniciales y 120 ms por paso. Las trazas por sí solas no demuestran un defecto hasta correlacionarlas con la secuencia física del mando y el foco visible.
+
+Alpha 6.5.1 mantiene el formato de Alpha 6.5. Si la instalación de prueba ya usa Alpha 6.5, comprobar que el log contiene `cache_base_decode_complete` y `cache_journal_replay_complete`, y que el origen recibido por la UI es `Cache`. Una instalación que aún tenga RTCACHE3 de Alpha 6 hará la regeneración de formato que ya era necesaria desde Alpha 6.5. Esperar a que termine y cerrar normalmente. En todos los casos medir `first_treemap_presented` frente al fin del worker.
 
 Repetir el lanzamiento en Smart sin cambiar archivos y guardar la salida como `alpha65-smart-second-open.log`. Comparar tiempo hasta `first_treemap_presented` con el tiempo de finalización del worker. La política de compactación registra `automatic_cache_compaction_policy_checked`; una caché pequeña debe indicar aplazamiento por umbrales y no compactar.
 
-Para comprobar detección profunda localizada, crear un fixture de prueba exclusivo en `/roms/ports/RetroTree_Alpha65_Test/` antes del primer escaneo, con un subdirectorio `data` y un archivo de texto. Tras cerrar el Analizador, crear otro archivo dentro de `data` por SSH. Abrir Smart, entrar solo en `RetroTree_Alpha65_Test` y comprobar que la vista detallada incluye el archivo nuevo y que el log muestra un trabajo `load_ports_details`. No usar los datos reales de un juego como fixture. Retirar únicamente los archivos del fixture y sus directorios vacíos después de cerrar el Analizador.
+Para comprobar detección profunda localizada, crear un fixture de prueba exclusivo en `/roms/ports/RetroTree_Alpha651_Test/` antes del primer escaneo, con un subdirectorio `data` y un archivo de texto. Tras cerrar el Analizador, crear otro archivo dentro de `data` por SSH. Abrir Smart, entrar solo en `RetroTree_Alpha651_Test` y comprobar que la vista detallada incluye el archivo nuevo y que el log muestra un trabajo `load_ports_details`. No usar los datos reales de un juego como fixture. Retirar únicamente los archivos del fixture y sus directorios vacíos después de cerrar el Analizador.
 
 Para recuperar cada log desde la PC, ejecutar `scp root@<IP-XF40H>:/storage/.config/retrotree/diagnostics/alpha65-smart-second-open.log .` y repetir con el nombre del primer log. Para capturar memoria durante compactación, localizar el PID de `retrotree` mientras se ejecuta y consultar `grep -E 'VmRSS|VmHWM|VmSwap|Threads' /proc/<PID>/status` antes y después del evento `automatic_cache_compaction_finished`. Adjuntar el log y las cuatro líneas de estado, además de indicar tarjeta, firmware, modo y tamaño de caché. No inferir una compactación física si los umbrales no se alcanzaron.

@@ -13,6 +13,18 @@ Alpha builds are experimental and do not constitute the first official public Be
 - Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
 
+## [0.1.0-alpha.6.5.1] - Candidate, not published
+
+### Fixed
+- Use the active composite Ports index for both map and list navigation, so detailed descendants remain visible after asynchronous loading.
+- Preserve the browser checkpoint across Ports detail loads, including cancellation, so Back returns through the existing directory history.
+- Treat corrupt or truncated secondary Ports segments as unavailable derived data and rebuild the selected installation from the filesystem while retaining the valid primary cache.
+- Avoid retrying an unchanged incomplete listing when it contains stable `Boundary` or `Unknown` entries that cannot be traversed or applied as ordinary child updates. Keep the branch marked incomplete and continue checking recoverable child directories.
+
+### Diagnostics
+- Add opt-in Ports segment and controller navigation traces to distinguish cache fallback, identity/generation mismatch, physical input edges, and intentional repeat timers.
+- Log bounded scanner issue paths and reasons when `RETROTREE_SMART_TRACE=1` is enabled.
+
 ## [0.1.0-alpha.6.5] - Candidate, not published
 
 ### Added

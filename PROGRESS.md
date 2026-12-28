@@ -1,12 +1,19 @@
 # RetroTree — progreso y registro de decisiones
 
-### Validación física de Alpha 6.5 — regresiones y candidata Alpha 6.5.1
+### Alpha 6.5.1 — diagnóstico y correcciones iniciales
 
-- El usuario informó resultados de `0.1.0-alpha.6.5` (`4df4fe9`) en XF40H, RK3326 ARM64, ROCKNIX/AURKNIX 20260809. La versión aún no está estabilizada.
-- Se registraron RT-018–RT-023 en BUGS.md para tamaños, completitud, aparente rechazo de caché, contenido de Ports, retorno al padre y repetición involuntaria de navegación. Las causas siguen en investigación. La presencia física de la caché quedó confirmada por SSH; su pérdida física no está demostrada.
-- Alpha 6.5.1 queda como candidata correctiva. Se suspende el avance a Alpha 7 hasta la validación física de las correcciones en XF40H. Se conserva el alcance de Alpha 7–9.
-- Se registraron como observaciones experimentales unos 2,6 MiB de caché principal, 4,0 MiB de Ports, 6,6 MiB en total y 22 segmentos en `benchmarks/rocknix/xf40h/cache-segments.csv`. La integridad y completitud siguen sin validar; estas cifras no acreditan una mejora de rendimiento.
-- Las pruebas automatizadas por sí solas no cierran las incidencias. Este registro es documental y no incluye correcciones de código.
+- El usuario informó regresiones de Alpha 6.5 (`4df4fe9`) en XF40H, RK3326 ARM64, ROCKNIX/AURKNIX 20260809. No hay una copia local de la caché física; la evidencia original se conserva en el dispositivo.
+- Causa confirmada de RT-021: `App::index_snapshot()` elegía la sesión principal agregada y no el índice compuesto detallado, por lo que Mapa y Lista no veían descendientes. Corregido al priorizar la vista activa. Una prueba de UI usa una fixture temporal con segmento profundo persistido y verifica Mapa, Lista y retorno B.
+- Causa confirmada de RT-022 para cancelación: la carga de detalles no guardaba checkpoint, y `poll()` borraba el historial al reconciliar el índice principal. Corregido y cubierto por una prueba UI que cancela una carga desde Ports y confirma que el siguiente B vuelve al padre.
+- Un frame secundario corrupto/truncado de Ports antes podía abortar la carga de detalles. Ahora se rechaza solo ese segmento y se vuelve a escanear la instalación solicitada. Un fixture temporal modifica bytes de su frame, reabre la base y comprueba que el contenido se reconstruye sin invalidar el agregado principal.
+- Hallazgo de RT-019: las entradas `Boundary`/`Unknown` marcan una rama incompleta. Una recuperación Smart con lista estable intentaba aplicar esos tipos como delta corriente, operación que el índice rechaza. Alpha 6.5.1 retiene la marca incompleta y evita repetir ese intento inválido, explorando subdirectorios recuperables. La reproducción de límites de volumen real sigue pendiente en Linux/XF40H.
+- Fixtures de agregados con dos instalaciones y una rama ajena a Ports verifican tamaños lógicos antes/después de abrir detalles y tras reabrir, con escaneo profundo activo e inactivo. RT-018 no se cierra porque la discrepancia física aún no tiene rutas y tamaños comparables.
+- Se añadieron trazas opt-in `RETROTREE_SMART_TRACE`, `RETROTREE_PORTS_TRACE` y `RETROTREE_INPUT_TRACE` para causas y rutas Smart, segmentos secundarios y entradas/repeticiones de control. RT-020 aún requiere captura del estado/log que mostró 0 B. La pérdida física de caché no está confirmada. RT-023 queda abierta hasta obtener traza física.
+- RTCACHE4/v2 y Ports RTC/1 no cambian. Alpha 6.5.1 mantiene compatibilidad con la caché Alpha 6.5 y no modifica preferencias ni archivos ROM/Ports.
+- Se subió la versión del analizador a `0.1.0-alpha.6.5.1`. Manager queda intacto en este worktree y mantiene su versión independiente `0.1.0-alpha.1`. Su prueba de validación aún contiene una aserción exacta de alpha.6.5, por lo que el workspace completo tendrá una prueba obsoleta hasta que la sesión responsable del Manager sincronice esa expectativa.
+- Validación local Windows offline/locked: `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked -p retrotree --all-targets` (98 pruebas), `cargo test --offline --locked -p retrotree-manager --test archive` (3 pruebas), `cargo build --offline --locked --workspace` y `cargo build --offline --locked --workspace --release` pasaron.
+- `cargo test --offline --locked --workspace --all-targets` ejecutó los 98 tests del analizador con éxito y 37 de 38 pruebas de Manager. Falló únicamente `manager::validation::tests::installed_alpha_two_recognizes_analyzer_alpha_six_point_five_as_update` porque su aserción exacta aún espera `retrotree::VERSION == 0.1.0-alpha.6.5`. Se dejó ese archivo sin cambios por instrucción del usuario para que lo sincronice la sesión del Manager.
+- Solo está instalado `x86_64-pc-windows-msvc`; no se compilaron targets Linux ni ROCKNIX ARM64. La validación física en XF40H permanece pendiente. El avance a Alpha 7 sigue suspendido hasta validarlas. No se hizo push, tag ni publicación.
 
 ### 27 de diciembre de 2026 — Alpha 6.5, consolidación A y avance B
 

@@ -7,7 +7,7 @@
 - Rust + SDL2. Escáner e índice propios, con estructuras compactas de nombres y referencias entre nodos inspiradas en ncdu.
 - StorageAdapter comparte el protocolo de lectura. Windows y Linux aíslan metadatos y límites de volumen mediante `cfg`. El método destructivo es opt-in y solo Linux lo implementa actualmente.
 - `duit-format` queda como candidato opcional para importación/exportación futura. No se incorpora al arranque ni se usa `--ignore-rust-version` en producción. No se ejecutará ncdu como proceso externo.
-- Caché binaria RTCACHE4/v2 con base, diario y agregados generacionales de Ports. Alpha 6.5 regenera RTCACHE3 sin migración compleja. Hay compactación explícita y mantenimiento automático en el worker cuando el journal supera umbrales conservadores. Los segmentos detallados de Ports son independientes y opt-in. Véase CACHE_FORMAT.md.
+- Caché binaria RTCACHE4/v2 con base, diario y agregados generacionales de Ports. Alpha 6.5 regenera RTCACHE3 sin migración compleja. Alpha 6.5.1 conserva RTCACHE4/v2 y los segmentos RTC/1, y puede reconstruir un segmento secundario inválido sin descartar la base principal. Hay compactación explícita y mantenimiento automático en el worker cuando el journal supera umbrales conservadores. Los segmentos detallados de Ports son independientes y opt-in. Véase CACHE_FORMAT.md y docs/CACHE_STARTUP_DIAGNOSTIC.md.
 - En fase 4 se evaluó streemap. Se implementó Squarified con límites y redondeo de píxeles propios. Lintree se conserva como referencia en RESEARCH.md.
 - La investigación y sus límites se conservan en RESEARCH.md.
 | Componente | Elección |

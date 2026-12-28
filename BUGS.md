@@ -747,7 +747,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Índice / Completitud / Smart
 - **Prioridad** Crítica, propuesta
-- **Estado** En investigación
+- **Estado** Corrección de recuperación implementada; validación física pendiente
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
 - **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
@@ -756,7 +756,9 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Esperado** — Una instalación agregada intencionalmente conserva su estado definido y no se interpreta como una rama incompleta que requiera recuperación.
 
-**Hipótesis pendientes** — Revisar la distinción entre agregación, completitud real y disponibilidad de detalles, y su propagación al navegar. Posible relación con RT-018 y RT-021 sin causa común confirmada.
+**Hallazgo de código** — `Boundary` y `Unknown` son marcados incompletos por el escáner porque su contenido no se puede contabilizar con seguridad. Durante Smart, si la lista inmediata no había cambiado, la recuperación intentaba aplicar esa misma lista como una actualización ordinaria. `refresh_listing` rechaza esos tipos y podía abortar la verificación, dejando la rama incompleta y obligando a repetir la recuperación en el siguiente arranque. Alpha 6.5.1 conserva el estado incompleto para esas entradas estables, registra el motivo y continúa con subdirectorios que sí sean recuperables. La agregación por sí sola no marca incompleto un nodo agregado.
+
+**Pendiente** — No se dispone de una fixture Windows que reproduzca un punto de montaje Linux real. Verificar en XF40H si las rutas de `ports`, `bezels` y las demás ramas que mostraban `!` contienen `Boundary`, `Unknown`, errores de acceso u otra causa. El fix evita reintentos inválidos, pero no declara completa una rama con contenido no recorrible.
 
 **Criterios de aceptación** — Comprobar estados antes y después de explorar Ports con la opción activa e inactiva. Smart debe recuperar ramas realmente incompletas y conservar completas las válidas sin recorridos innecesarios. Validar tras reiniciar en XF40H.
 
@@ -773,7 +775,9 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Esperado** — Una caché válida se reutiliza y su tamaño se comunica correctamente. Un rechazo debe indicar el motivo y preservar los datos cuando corresponda.
 
-**Hipótesis pendientes** — Investigar carga, validación, persistencia, identidad, generaciones y representación del tamaño. La pérdida física de la caché no está confirmada.
+**Hallazgo de código** — El tamaño de caché que muestra el estado procede de `Session.disk_bytes` y representa el archivo principal, no la suma de los segmentos secundarios. La evidencia SSH confirma que la caché física existía después de cerrar, pero no explica por qué se vio `0 B` en determinados arranques. Un error de apertura se devuelve al worker con su texto concreto. Alpha 6.5.1 añade recuperación local ante segmentos secundarios truncados o con checksum/datos inválidos, sin invalidar la base principal.
+
+**Pendiente** — La pérdida física de caché sigue sin confirmarse. Capturar el mensaje y el log del arranque exacto que muestre `0 B`, y comparar el archivo principal, sus bytes, el origen `Cache`/`Scan` y los segmentos al cerrar.
 
 **Criterios de aceptación** — Registrar el resultado y motivo de carga, contrastar tamaños físicos y mostrados, y repetir cierres y arranques con caché válida en XF40H. Verificar rechazo seguro ante segmentos inválidos usando fixtures.
 
@@ -781,7 +785,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Ports / Carga de segmentos / Mapa y Lista
 - **Prioridad** Alta, propuesta
-- **Estado** En investigación
+- **Estado** Corregido en pruebas automatizadas; validación física pendiente
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
 - **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
@@ -790,7 +794,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Esperado** — Mostrar los descendientes de la instalación al completar la carga y permitir explorarlos.
 
-**Hipótesis pendientes** — Revisar asociación y carga de segmentos, integración de la vista compuesta y restauración de ubicación. Relacionar con RT-018, RT-019 y RT-022 durante el diagnóstico.
+**Causa confirmada** — `App::index_snapshot()` prefería `Session.index`, el índice principal que contiene los agregados, incluso después de que el worker hubiese entregado el índice compuesto con descendientes detallados. La navegación cambiaba al directorio de la instalación, pero Treemap y Lista seguían leyendo el índice agregado sin hijos. Alpha 6.5.1 usa primero la vista activa y deja el índice de la sesión como respaldo. También trata un segmento secundario corrupto como caché descartable de esa instalación y vuelve a escanearla, conservando el índice principal válido.
 
 **Criterios de aceptación** — Abrir instalaciones con detalles persistidos y recién indexados, verificar contenido y tamaños en ambas vistas y repetir en XF40H. Diferenciar carga pendiente, error y directorio realmente vacío.
 
@@ -798,7 +802,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Navegación / Carga de Ports
 - **Prioridad** Alta, propuesta
-- **Estado** En investigación
+- **Estado** Corregido en pruebas automatizadas; validación física pendiente
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
 - **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
@@ -807,7 +811,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Esperado** — B regresa al directorio padre desde una instalación después de completar o cancelar la carga, con una sola pulsación cuando no haya un diálogo activo.
 
-**Hipótesis pendientes** — Auditar historial, foco, ubicación y transiciones del worker al completar o cancelar. RT-021 puede compartir una causa, todavía sin confirmar.
+**Causa confirmada para cancelación** — `start(Job::LoadPortsDetails)` no guardaba `Browser` checkpoint. Al recibir el resultado cancelado, `poll()` reconciliaba contra el índice principal y borraba el historial. La siguiente pulsación B no encontraba padre y abría el menú. Alpha 6.5.1 conserva y restaura el checkpoint a través de la carga, cancelación y error. La vista activa incorrecta de RT-021 era una causa aparte del contenido vacío tras una carga correcta.
 
 **Criterios de aceptación** — Comparar el control sin abrir instalaciones con carga completada, cancelada y fallida. Verificar retorno y foco en Mapa y Lista, incluidos varios niveles, y repetir físicamente en XF40H.
 
@@ -824,11 +828,11 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Esperado** — El foco responde solo a entradas reales y a la repetición prevista mientras se mantiene la dirección.
 
-**Hipótesis pendientes** — Eventos acumulados, repetición del D-pad o stick, reconstrucción del treemap, actualizaciones asíncronas, cambios de foco o bloqueos del hilo principal. La causa sigue sin confirmar.
+**Hipótesis pendientes** — Eventos acumulados, repetición del D-pad o stick, reconstrucción del treemap, actualizaciones asíncronas, cambios de foco o bloqueos del hilo principal. La causa sigue sin confirmar. Alpha 6.5.1 añade trazas opcionales de transiciones D-Pad/stick y repeticiones programadas; no cambia umbrales ni semántica de repetición.
 
 **Criterios de aceptación** — Trazar eventos, foco y tiempos al entrar en Ports durante y después de la carga. Verificar pulsaciones breves, sostenidas y liberación en D-pad y stick, sin desplazamientos adicionales, y validar en XF40H.
 
-**Cierre de RT-018–RT-023** — Mantener cada incidencia abierta hasta comprobar sus criterios en pruebas automatizadas y en una validación física posterior en XF40H. Las pruebas automatizadas por sí solas no cierran estas incidencias.
+**Cierre de RT-018–RT-023** — RT-021 y RT-022 tienen correcciones reproducidas en fixtures automatizados, pendientes de validación física. RT-019 tiene mitigación para listas estables con entradas no recorribles, también pendiente de XF40H. RT-018, RT-020 y RT-023 siguen abiertas. Las pruebas automatizadas por sí solas no certifican las incidencias en hardware.
 
 ## Historial de incidencias resueltas
 
