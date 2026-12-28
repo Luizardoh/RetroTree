@@ -352,6 +352,12 @@ fn issue(
     index.mark_incomplete(id);
     progress.errors += 1;
     if issues.len() < limits.max_errors {
+        if std::env::var_os("RETROTREE_SMART_TRACE").is_some() {
+            eprintln!(
+                "RETROTREE_SMART_TRACE scan_issue path={} reason={message}",
+                path.display()
+            );
+        }
         issues.push(ScanIssue {
             relative_path: path.to_path_buf(),
             message,

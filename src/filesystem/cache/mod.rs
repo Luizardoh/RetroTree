@@ -182,6 +182,7 @@ pub enum SmartCheckReason {
     ObservableChange,
     NewDirectory,
     IncompleteRecovery,
+    StableUnsupportedEntries,
 }
 
 impl SmartCheckReason {
@@ -191,6 +192,7 @@ impl SmartCheckReason {
             Self::ObservableChange => "cambio observable",
             Self::NewDirectory => "directorio nuevo",
             Self::IncompleteRecovery => "recuperación de rama incompleta",
+            Self::StableUnsupportedEntries => "entradas no recorribles sin cambios",
         }
     }
 }
@@ -333,24 +335,32 @@ impl Session {
             old.sort_by(|a, b| a.name.cmp(&b.name));
             if current == old {
                 if was_incomplete {
-                    let before = self.written_bytes;
-                    self.update(&path, false, cancel, progress)?;
-                    publish(
-                        Arc::clone(&self.index),
-                        path.clone(),
-                        SmartCheckReason::IncompleteRecovery,
-                    );
-                    stats.written_bytes = stats
-                        .written_bytes
-                        .saturating_add(self.written_bytes.saturating_sub(before));
-                    stats.directories_changed = stats.directories_changed.saturating_add(1);
-                    self.publish_smart_progress(
-                        progress,
-                        &stats,
-                        &path,
-                        SmartCheckReason::IncompleteRecovery,
-                    );
-                    smart_trace(&path, SmartCheckReason::IncompleteRecovery, check_started);
+                    let untraversable = contains_stable_untraversable_entry(&current);
+                    let own_incomplete = self
+                        .index
+                        .find(&path)
+                        .is_some_and(|id| !self.index.nodes()[id as usize].own_complete);
+                    if untraversable {
+                        // These entries are deliberately not traversed. Replaying a
+                        // shallow update rejects them and cannot make the branch
+                        // complete, so retain its incomplete state and visit only
+                        // independently recoverable child directories.
+                    } else if own_incomplete {
+                        let before = self.written_bytes;
+                        self.update(&path, false, cancel, progress)?;
+                        stats.written_bytes = stats
+                            .written_bytes
+                            .saturating_add(self.written_bytes.saturating_sub(before));
+                        stats.directories_changed = stats.directories_changed.saturating_add(1);
+                    }
+                    let reason = if untraversable {
+                        SmartCheckReason::StableUnsupportedEntries
+                    } else {
+                        SmartCheckReason::IncompleteRecovery
+                    };
+                    publish(Arc::clone(&self.index), path.clone(), reason);
+                    self.publish_smart_progress(progress, &stats, &path, reason);
+                    smart_trace(&path, reason, check_started);
                     for entry in &current {
                         if entry.kind == storage::EntryKind::Directory {
                             let child = path.join(&entry.name);
@@ -516,6 +526,16 @@ impl Session {
                 "la ruta no es una instalación inmediata de Ports",
             ));
         }
+        ports::trace(
+            path,
+            if verify_surface {
+                "detail_open mode=smart_surface_verified"
+            } else if self.deep_ports {
+                "detail_open mode=segment_or_scan"
+            } else {
+                "detail_open mode=temporary_scan"
+            },
+        );
         if verify_surface {
             let parent = path.parent().unwrap_or_else(|| Path::new(""));
             self.update(parent, false, cancel, progress)?;
@@ -543,6 +563,7 @@ impl Session {
             None
         };
         if detailed.is_none() {
+            ports::trace(path, "detail_scan_started");
             let adapter = storage::open_root(&self.scope.logical_root)?;
             let sub = Subtree {
                 adapter,
@@ -568,6 +589,7 @@ impl Session {
                     "la instalación Ports cambió durante la exploración detallada",
                 ));
             }
+            ports::trace(path, "detail_scan_complete");
             detailed = Some(scan.index);
             let generation = ports::next_generation();
             if self.deep_ports && self.is_persistent() {
@@ -734,6 +756,15 @@ fn smart_trace(path: &Path, reason: SmartCheckReason, started: Instant) {
             started.elapsed().as_millis()
         );
     }
+}
+
+fn contains_stable_untraversable_entry(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            storage::EntryKind::Boundary | storage::EntryKind::Unknown
+        )
+    })
 }
 
 fn header(
@@ -1532,6 +1563,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stable_boundary_and_unknown_entries_are_not_retried_as_mutable_listings() {
+        let entry = |name: &str, kind| Entry {
+            name: name.into(),
+            kind,
+            logical: None,
+            allocated: None,
+            identity: None,
+            links: None,
+            modified_ns: None,
+        };
+        assert!(contains_stable_untraversable_entry(&[entry(
+            "mount",
+            storage::EntryKind::Boundary
+        )]));
+        assert!(contains_stable_untraversable_entry(&[entry(
+            "unknown",
+            storage::EntryKind::Unknown
+        )]));
+        assert!(!contains_stable_untraversable_entry(&[entry(
+            "link",
+            storage::EntryKind::Link
+        )]));
+    }
+
+    #[test]
     fn cancelled_base_save_keeps_previous_file() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1781,6 +1837,121 @@ mod tests {
         );
         drop(reopened);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn corrupt_secondary_ports_segment_falls_back_to_a_fresh_detail_scan() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-ports-corrupt-segment-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("ports/game/data")).unwrap();
+        fs::write(root.join("ports/game/data/rom.bin"), b"valid data").unwrap();
+        let progress = Mutex::new(ScanProgress::default());
+        let cancel = AtomicBool::new(false);
+        let install_path = Path::new("ports/game");
+        let session =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        drop(session);
+
+        let segment = ports::cache_directory(&cache_path)
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "rtc"))
+            .expect("initial deep scan should create a segment");
+        let mut corrupt = fs::read(&segment).unwrap();
+        assert!(corrupt.len() > 20);
+        corrupt[20] ^= 0x80;
+        fs::write(segment, corrupt).unwrap();
+
+        let mut reopened =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        let detail = reopened
+            .ports_detail_view(install_path, false, &cancel, &progress)
+            .expect("a corrupt secondary segment should be rebuilt from Ports");
+        assert!(detail.find(Path::new("ports/game/data/rom.bin")).is_some());
+        let aggregate = reopened.index.find(install_path).unwrap();
+        assert_eq!(reopened.index.nodes()[aggregate as usize].logical, 10);
+        assert!(reopened.index.nodes()[aggregate as usize].complete);
+
+        drop(reopened);
+        let mut recovered =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        let cached_again = recovered
+            .ports_detail_view(install_path, false, &cancel, &progress)
+            .unwrap();
+        assert!(
+            cached_again
+                .find(Path::new("ports/game/data/rom.bin"))
+                .is_some()
+        );
+        drop(recovered);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exploring_ports_keeps_root_and_sibling_aggregates_stable_after_reopen() {
+        for deep_ports in [false, true] {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "retrotree-ports-aggregate-stability-{}-{nonce}-{deep_ports}",
+                std::process::id()
+            ));
+            let root = dir.join("root");
+            let cache_path = dir.join("cache");
+            fs::create_dir_all(root.join("ports/game/data")).unwrap();
+            fs::create_dir_all(root.join("ports/other")).unwrap();
+            fs::create_dir_all(root.join("ordinary/nested")).unwrap();
+            fs::write(root.join("ports/game/data/game.bin"), [1; 11]).unwrap();
+            fs::write(root.join("ports/other/other.bin"), [2; 13]).unwrap();
+            fs::write(root.join("ordinary/nested/ordinary.bin"), [3; 7]).unwrap();
+            let progress = Mutex::new(ScanProgress::default());
+            let cancel = AtomicBool::new(false);
+            let game_path = Path::new("ports/game");
+            let ordinary_path = Path::new("ordinary");
+            let mut session =
+                open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                    .unwrap();
+            let size = |index: &Index, path: &Path| {
+                let id = index.find(path).unwrap();
+                index.nodes()[id as usize].logical
+            };
+            assert_eq!(size(&session.index, Path::new("")), 31);
+            assert_eq!(size(&session.index, Path::new("ports")), 24);
+            assert_eq!(size(&session.index, game_path), 11);
+            assert_eq!(size(&session.index, ordinary_path), 7);
+            let detail = session
+                .ports_detail_view(game_path, false, &cancel, &progress)
+                .unwrap();
+            assert!(detail.find(Path::new("ports/game/data/game.bin")).is_some());
+            assert_eq!(size(&detail, Path::new("")), 31);
+            assert_eq!(size(&detail, Path::new("ports")), 24);
+            assert_eq!(size(&detail, game_path), 11);
+            assert_eq!(size(&detail, ordinary_path), 7);
+            assert_eq!(size(&session.index, Path::new("")), 31);
+            assert_eq!(size(&session.index, ordinary_path), 7);
+            drop(session);
+
+            let reopened =
+                open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                    .unwrap();
+            assert_eq!(size(&reopened.index, Path::new("")), 31);
+            assert_eq!(size(&reopened.index, Path::new("ports")), 24);
+            assert_eq!(size(&reopened.index, game_path), 11);
+            assert_eq!(size(&reopened.index, ordinary_path), 7);
+            drop(reopened);
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

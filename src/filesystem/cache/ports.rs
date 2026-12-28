@@ -10,6 +10,19 @@ use std::sync::atomic::AtomicBool;
 const MAGIC: &[u8; 8] = b"RTCPORT1";
 const VERSION: u32 = 1;
 
+fn invalid_segment() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid Ports segment")
+}
+
+pub(super) fn trace(path: &Path, event: &str) {
+    if std::env::var_os("RETROTREE_PORTS_TRACE").is_some() {
+        eprintln!(
+            "RETROTREE_PORTS_TRACE path={} event={event}",
+            path.display()
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IdentityStamp {
     pub identity: Option<FileIdentity>,
@@ -146,7 +159,10 @@ pub(crate) fn load_segment(
     let directory = cache_directory(base);
     let directory_metadata = match fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            trace(path, "segment_directory_missing");
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
     if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
@@ -163,7 +179,10 @@ pub(crate) fn load_segment(
     let path_on_disk = segment_path(base, scope, path)?;
     let metadata = match fs::symlink_metadata(&path_on_disk) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            trace(path, "segment_missing");
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -179,45 +198,68 @@ pub(crate) fn load_segment(
     let mut file = std::io::BufReader::new(File::open(&path_on_disk)?);
     let mut magic = [0; 8];
     let mut version = [0; 4];
-    file.read_exact(&mut magic)?;
-    file.read_exact(&mut version)?;
+    for (buffer, part) in [(&mut magic[..], "magic"), (&mut version[..], "version")] {
+        if let Err(error) = file.read_exact(buffer) {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+            ) {
+                trace(path, &format!("invalid_segment_header part={part}"));
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    }
     if &magic != MAGIC || u32::from_le_bytes(version) != VERSION {
+        trace(path, "unsupported_segment_format");
         return Ok(None);
     }
     let available = metadata.len().saturating_sub(12);
-    let Some(((stored_scope, stored_path, stored, index), frame_bytes)) =
-        codec::read_frame(&mut file, available, cancel, |decoder| {
-            if decoder.byte()? != 0 {
-                return Err(io::Error::other("invalid Ports cache marker"));
-            }
-            let stored_scope = codec::get_scope(decoder)?;
-            let stored_path = codec::get_path(decoder)?;
-            let identity = match decoder.u64()? {
-                0 => None,
-                1 => Some(FileIdentity {
-                    volume: decoder.u64()?,
-                    file: decoder.u64()?,
-                }),
-                _ => return Err(io::Error::other("invalid Ports cache identity")),
-            };
-            let modified = match decoder.u64()? {
-                u64::MAX => None,
-                value => Some(value),
-            };
-            let generation = decoder.u64()?;
-            let index = codec::get_tree(decoder, cancel)?;
-            Ok((
-                stored_scope,
-                stored_path,
-                IdentityStamp {
-                    identity,
-                    modified_ns: modified,
-                    generation,
-                },
-                index,
-            ))
-        })?
-    else {
+    let decoded = codec::read_frame(&mut file, available, cancel, |decoder| {
+        if decoder.byte()? != 0 {
+            return Err(invalid_segment());
+        }
+        let stored_scope = codec::get_scope(decoder)?;
+        let stored_path = codec::get_path(decoder)?;
+        let identity = match decoder.u64()? {
+            0 => None,
+            1 => Some(FileIdentity {
+                volume: decoder.u64()?,
+                file: decoder.u64()?,
+            }),
+            _ => return Err(invalid_segment()),
+        };
+        let modified = match decoder.u64()? {
+            u64::MAX => None,
+            value => Some(value),
+        };
+        let generation = decoder.u64()?;
+        let index = codec::get_tree(decoder, cancel)?;
+        Ok((
+            stored_scope,
+            stored_path,
+            IdentityStamp {
+                identity,
+                modified_ns: modified,
+                generation,
+            },
+            index,
+        ))
+    });
+    let Some(((stored_scope, stored_path, stored, index), frame_bytes)) = (match decoded {
+        Ok(frame) => frame,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+            ) =>
+        {
+            trace(path, "corrupt_segment_payload");
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }) else {
+        trace(path, "incomplete_segment_frame");
         return Ok(None);
     };
     if frame_bytes + 12 != metadata.len()
@@ -227,8 +269,10 @@ pub(crate) fn load_segment(
         || stored.modified_ns != expected.modified_ns
         || stored.generation != expected.generation
     {
+        trace(path, "segment_identity_or_generation_mismatch");
         return Ok(None);
     }
+    trace(path, "segment_loaded");
     Ok(Some(index))
 }
 
