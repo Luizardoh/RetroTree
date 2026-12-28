@@ -1,5 +1,14 @@
 # RetroTree — progreso y registro de decisiones
 
+### Corrección de validación de distribuciones offline y online
+
+- Auditoría de `3965060`: `scripts/package-manager.py` sí incorpora el recibo `.managed.json` al ZIP offline. El Manager alpha.1 lo usa como prueba de propiedad del paquete precargado. El recibo también puede ser creado al ingerir una descarga, pero en el ZIP offline se genera durante el empaquetado.
+- La causa exacta era una ruta interna incompleta en el validador. Los miembros se guardan como `retrotree-manager/packages/<archivo>`, mientras el validador buscaba `packages/<archivo>` desde la raíz del ZIP. El workflow anterior solo buscaba subcadenas en `unzip -l`, por lo que ocultaba este desajuste.
+- El validador ahora exige las rutas con prefijo real en el ZIP offline, contrasta el TAR embebido, su checksum y el recibo, y verifica el ZIP online con la omisión intencional de `retrotree-manager/packages/`. También valida los miembros, manifiesto y hashes del TAR del Analizador y comprueba `SHA256SUMS` para ambas distribuciones.
+- Añadida una prueba de integración que ejecuta `scripts/package-manager.py` con fixtures ELF temporales y valida sus salidas offline/online. La prueba se ejecutará en Code Validation después de `cargo test`; el workflow instala `rust-docs`, que el empaquetador copia a la distribución.
+- Validación local del script Python: 7 pruebas pasaron y la integración con empaquetador real se omitió porque la caché offline Windows no contiene `xattr` para `aarch64-unknown-linux-gnu`. La prueba con ZIP temporales confirma el prefijo real y ambos contratos. No se descargaron dependencias.
+- No cambiaron las versiones del Analizador `0.1.0-alpha.6.5.2` ni del Manager `0.1.0-alpha.1`. No se publicaron artefactos.
+
 ### Validación de versiones para publicación y distribución
 
 - Eliminadas las expectativas fijas de versión del Analizador y del Manager en el workflow Experimental ROCKNIX ARM64. La validación compartida deriva el Analizador de una referencia tag SemVer al publicar y usa `Cargo.toml` para builds experimentales sin tag. La versión del Manager procede de `manager/Cargo.toml` en ambos casos.

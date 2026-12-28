@@ -51,13 +51,133 @@ def require_equal(label, actual, expected):
 
 
 def validate_analyzer_manifest(manifest, expected):
+    if not isinstance(manifest, dict):
+        raise ValueError("analyzer package manifest is not a JSON object")
+    require_equal(
+        "analyzer package manifest fields",
+        set(manifest),
+        {"format_version", "version", "platform", "architecture", "compatibility", "files"},
+    )
     require_equal("analyzer package manifest version", manifest.get("version"), expected)
     if manifest.get("platform") != "rocknix" or manifest.get("architecture") != "aarch64":
         raise ValueError("analyzer package manifest platform or architecture mismatch")
+    if manifest.get("format_version") != 1:
+        raise ValueError("analyzer package manifest format mismatch")
+    compatibility = manifest.get("compatibility")
+    if not isinstance(compatibility, dict) or set(compatibility) != {"integration"}:
+        raise ValueError("analyzer package manifest compatibility fields mismatch")
+    if compatibility.get("integration") != "rocknix-autostart-v1":
+        raise ValueError("analyzer package manifest integration mismatch")
+    if not isinstance(manifest.get("files"), list):
+        raise ValueError("analyzer package manifest files field is not a list")
 
 
 def validate_managed_digest(manifest, digest):
+    if not isinstance(manifest, dict):
+        raise ValueError("offline Manager package receipt is not a JSON object")
+    require_equal("offline Manager package receipt fields", set(manifest), {"format", "sha256"})
+    require_equal("offline Manager package receipt format", manifest.get("format"), 1)
     require_equal("offline Manager package manifest SHA-256", manifest.get("sha256"), digest)
+
+
+def validate_distribution_checksums(directory):
+    directory = Path(directory)
+    sums_path = directory / "SHA256SUMS"
+    expected = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in directory.iterdir()
+        if path.is_file() and path.name != "SHA256SUMS"
+    }
+    actual = {}
+    for line in sums_path.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\]+)", line)
+        if not match:
+            raise ValueError(f"invalid SHA256SUMS record: {line!r}")
+        digest, name = match.groups()
+        if name in actual:
+            raise ValueError(f"duplicate SHA256SUMS entry: {name}")
+        actual[name] = digest
+    require_equal("SHA256SUMS file set", set(actual), set(expected))
+    for name, digest in expected.items():
+        require_equal(f"SHA256SUMS digest for {name}", actual[name], digest)
+    print(f"PASS SHA256SUMS for {len(expected)} distribution files")
+
+
+def validate_analyzer_package(package, expected):
+    expected_name = f"retrotree-v{expected}-rocknix-arm64.tar.gz"
+    require_equal("analyzer package filename", package.name, expected_name)
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    checksum_path = Path(f"{package}.sha256")
+    checksum = checksum_path.read_text(encoding="ascii").strip().split()
+    require_equal("analyzer checksum sidecar", checksum, [digest, expected_name])
+    with tarfile.open(package, "r:gz") as archive:
+        names = set(archive.getnames())
+        required = {"manifest.json", "retrotree", "RetroTree.sh", "090-retrotree"}
+        require_equal("analyzer package entries", names, required)
+        manifest = json.load(archive.extractfile("manifest.json"))
+        validate_analyzer_manifest(manifest, expected)
+        file_records = manifest["files"]
+        if any(
+            not isinstance(record, dict) or not isinstance(record.get("path"), str)
+            for record in file_records
+        ):
+            raise ValueError("analyzer package manifest contains an invalid file record")
+        records = {record.get("path"): record for record in file_records}
+        require_equal("analyzer package manifest file count", len(records), 3)
+        for name in ("retrotree", "RetroTree.sh", "090-retrotree"):
+            record = records.get(name)
+            if record is None:
+                raise ValueError(f"analyzer package manifest is missing file record {name!r}")
+            require_equal(f"analyzer package file record fields for {name}", set(record), {"path", "size", "sha256"})
+            payload = archive.extractfile(name).read()
+            require_equal(f"analyzer package file size for {name}", record.get("size"), len(payload))
+            require_equal(
+                f"analyzer package file SHA-256 for {name}",
+                record.get("sha256"),
+                hashlib.sha256(payload).hexdigest(),
+            )
+    print(f"PASS analyzer package contents and manifest {expected}")
+
+
+def validate_manager_archives(offline, online, manager_version, package):
+    package_name = package.name
+    package_digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    base = f"retrotree-manager-v{manager_version}-rocknix-arm64-"
+    common = {
+        "RetroTree Manager.sh",
+        "retrotree-manager/retrotree-manager",
+        "retrotree-manager/CHANGELOG.md",
+        "retrotree-manager/RetroTree-CHANGELOG.md",
+        "retrotree-manager/ABI-report.txt",
+        "retrotree-manager/project-source.tar.gz",
+        "retrotree-manager/third-party-licenses/INVENTORY.txt",
+    }
+    offline_package_path = f"retrotree-manager/packages/{package_name}"
+    checksum_path = f"{offline_package_path}.sha256"
+    receipt_path = f"{offline_package_path}.managed.json"
+
+    require_equal("offline Manager archive filename", offline.name, base + "offline.zip")
+    with zipfile.ZipFile(offline) as archive:
+        names = set(archive.namelist())
+        missing = (common | {offline_package_path, checksum_path, receipt_path}) - names
+        if missing:
+            raise ValueError(f"offline Manager archive is missing entries: {', '.join(sorted(missing))}")
+        embedded_package = archive.read(offline_package_path)
+        require_equal("offline embedded analyzer package", embedded_package, package.read_bytes())
+        checksum = archive.read(checksum_path).decode("ascii").strip().split()
+        require_equal("offline embedded analyzer checksum record", checksum, [package_digest, package_name])
+        receipt = json.loads(archive.read(receipt_path))
+        validate_managed_digest(receipt, package_digest)
+
+    require_equal("online Manager archive filename", online.name, base + "online.zip")
+    with zipfile.ZipFile(online) as archive:
+        names = set(archive.namelist())
+        missing = common - names
+        if missing:
+            raise ValueError(f"online Manager archive is missing entries: {', '.join(sorted(missing))}")
+        if any(name.startswith("retrotree-manager/packages/") for name in names):
+            raise ValueError("online Manager archive unexpectedly contains local packages")
+    print(f"PASS offline and online Manager archive layouts for {manager_version}")
 
 
 def verify(args):
@@ -80,27 +200,14 @@ def verify(args):
         require_equal(f"{label} version", actual, expected)
         print(f"PASS {label} version {actual}")
 
-    package_name = f"retrotree-v{analyzer_expected}-rocknix-arm64.tar.gz"
-    require_equal("analyzer package filename", args.analyzer_package.name, package_name)
-    with tarfile.open(args.analyzer_package, "r:gz") as archive:
-        try:
-            package_manifest = json.load(archive.extractfile("manifest.json"))
-        except (KeyError, TypeError) as error:
-            raise ValueError("analyzer package does not contain a readable manifest.json") from error
-    validate_analyzer_manifest(package_manifest, analyzer_expected)
-    print(f"PASS analyzer distribution manifest version {analyzer_expected}")
-
-    manager_archive_name = f"retrotree-manager-v{manager_cargo}-rocknix-arm64-offline.zip"
-    require_equal("Manager archive filename", args.manager_archive.name, manager_archive_name)
-    managed_path = f"packages/{package_name}.managed.json"
-    with zipfile.ZipFile(args.manager_archive) as archive:
-        try:
-            managed_manifest = json.loads(archive.read(managed_path))
-        except KeyError as error:
-            raise ValueError(f"offline Manager archive is missing {managed_path}") from error
-    package_digest = hashlib.sha256(args.analyzer_package.read_bytes()).hexdigest()
-    validate_managed_digest(managed_manifest, package_digest)
-    print(f"PASS Manager distribution version {manager_cargo} and embedded analyzer package digest")
+    validate_analyzer_package(args.analyzer_package, analyzer_expected)
+    validate_manager_archives(
+        args.manager_offline_archive,
+        args.manager_online_archive,
+        manager_cargo,
+        args.analyzer_package,
+    )
+    validate_distribution_checksums(args.analyzer_package.parent)
 
 
 def main():
@@ -111,7 +218,8 @@ def main():
     parser.add_argument("--analyzer", type=Path, required=True)
     parser.add_argument("--manager", type=Path, required=True)
     parser.add_argument("--analyzer-package", type=Path, required=True)
-    parser.add_argument("--manager-archive", type=Path, required=True)
+    parser.add_argument("--manager-offline-archive", type=Path, required=True)
+    parser.add_argument("--manager-online-archive", type=Path, required=True)
     args = parser.parse_args()
     try:
         verify(args)

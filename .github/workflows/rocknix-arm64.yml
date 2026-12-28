@@ -155,7 +155,13 @@ jobs:
             fail "RetroTree analyzer package checksum verification failed"
           fi
           offline_zip="target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-offline.zip"
+          online_zip="target/manager-distribution/retrotree-manager-v${manager_version}-rocknix-arm64-online.zip"
           require_file "$offline_zip" "offline Manager distribution"
+          require_file "$online_zip" "online Manager distribution"
+          require_file "target/manager-distribution/SHA256SUMS" "distribution checksums"
+          if ! (cd target/manager-distribution && sha256sum -c SHA256SUMS); then
+            fail "Manager distribution checksums verification failed"
+          fi
           archive_listing=target/rocknix/offline-manager-archive-list.txt
           if ! unzip -l "$offline_zip" > "$archive_listing"; then
             fail "could not inspect offline Manager distribution archive"
@@ -170,7 +176,8 @@ jobs:
             --analyzer "$binary" \
             --manager "$manager" \
             --analyzer-package "target/manager-distribution/${package}" \
-            --manager-archive "$offline_zip"; then
+            --manager-offline-archive "$offline_zip" \
+            --manager-online-archive "$online_zip"; then
             fail "Cargo, executable, and distribution version validation failed"
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, Node 24

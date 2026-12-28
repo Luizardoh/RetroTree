@@ -25,7 +25,7 @@ jobs:
         run: |
           toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           test -n "$toolchain"
-          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy --component rust-docs
           rustup override set "$toolchain"
           rustc -Vv
           cargo -V
@@ -41,7 +41,7 @@ jobs:
             linux-cargo-
       - name: Format, lint, and test
         run: |
-          python3 scripts/test_verify_distribution_versions.py
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --all-targets --locked
+          python3 scripts/test_verify_distribution_versions.py
