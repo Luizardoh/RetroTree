@@ -212,6 +212,7 @@ pub struct Text<'a> {
 }
 impl<'a> Text<'a> {
     pub fn new(creator: &'a TextureCreator<WindowContext>) -> Result<Self, String> {
+        let font_started = std::time::Instant::now();
         let font = Font::from_bytes(
             include_bytes!("../../assets/DejaVuSans.ttf") as &[u8],
             FontSettings {
@@ -221,11 +222,21 @@ impl<'a> Text<'a> {
             },
         )
         .map_err(|e| e.to_string())?;
+        crate::startup_trace::event(
+            "font_loaded",
+            format_args!("duration_us={}", font_started.elapsed().as_micros()),
+        );
+        let icons_started = std::time::Instant::now();
+        let icons = Icons::new(creator)?;
+        crate::startup_trace::event(
+            "icons_loaded",
+            format_args!("duration_us={}", icons_started.elapsed().as_micros()),
+        );
         Ok(Self {
             creator,
             font,
             cache: HashMap::new(),
-            icons: Icons::new(creator)?,
+            icons,
         })
     }
     pub fn icon(

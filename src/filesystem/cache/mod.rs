@@ -1,6 +1,7 @@
 //! Persistent cache. All methods perform blocking I/O and belong on a worker.
 mod codec;
 mod identity;
+mod ports;
 pub use crate::filesystem::index::Changes;
 pub use identity::Scope;
 
@@ -9,7 +10,7 @@ use crate::filesystem::scanner::{self, ScanLimits, ScanProgress, ScanStatus};
 use crate::storage::{self, DirectoryReader, Entry, StorageAdapter};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -19,6 +20,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_DISK: u64 = 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 10_000;
+const AUTO_COMPACT_MIN_JOURNAL_BYTES: u64 = 4 * 1024 * 1024;
+const AUTO_COMPACT_MIN_RECORDS: usize = 512;
 
 fn now() -> u64 {
     SystemTime::now()
@@ -118,11 +121,51 @@ pub struct Session {
     pub changes: Changes,
     pub issues: Vec<(PathBuf, String)>,
     pub recovered_tail: bool,
+    pub deep_ports: bool,
+    pub regenerated_legacy_cache: bool,
+    base_bytes: u64,
+    journal_bytes: u64,
+    journal_replay_ms: u128,
+    last_compaction: Option<u64>,
     path: PathBuf,
     _lock: Option<File>,
     end: u64,
     records: usize,
     poisoned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheDiagnostics {
+    pub base_bytes: u64,
+    pub journal_bytes: u64,
+    pub records: usize,
+    pub replay_ms: u128,
+    pub last_compaction: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheCompactionDecision {
+    NotPersistent,
+    InvalidSession,
+    NoJournal,
+    TooFewRecords,
+    JournalTooSmall,
+    JournalSmallerThanBase,
+    Ready,
+}
+
+impl CacheCompactionDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotPersistent => "sesión sin persistencia",
+            Self::InvalidSession => "sesión inválida",
+            Self::NoJournal => "sin journal que consolidar",
+            Self::TooFewRecords => "menos de 512 registros",
+            Self::JournalTooSmall => "journal menor de 4 MiB",
+            Self::JournalSmallerThanBase => "journal menor que la base",
+            Self::Ready => "umbral adaptativo alcanzado",
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +196,42 @@ impl SmartCheckReason {
 }
 
 impl Session {
+    pub fn cache_diagnostics(&self) -> CacheDiagnostics {
+        CacheDiagnostics {
+            base_bytes: self.base_bytes,
+            journal_bytes: self.journal_bytes,
+            records: self.records,
+            replay_ms: self.journal_replay_ms,
+            last_compaction: self.last_compaction,
+        }
+    }
+
+    pub fn automatic_compaction_decision(&self) -> CacheCompactionDecision {
+        if !self.is_persistent() {
+            return CacheCompactionDecision::NotPersistent;
+        }
+        if self.poisoned {
+            return CacheCompactionDecision::InvalidSession;
+        }
+        if self.journal_bytes == 0 {
+            return CacheCompactionDecision::NoJournal;
+        }
+        if self.records < AUTO_COMPACT_MIN_RECORDS {
+            return CacheCompactionDecision::TooFewRecords;
+        }
+        if self.journal_bytes < AUTO_COMPACT_MIN_JOURNAL_BYTES {
+            return CacheCompactionDecision::JournalTooSmall;
+        }
+        if self.journal_bytes < self.base_bytes {
+            return CacheCompactionDecision::JournalSmallerThanBase;
+        }
+        CacheCompactionDecision::Ready
+    }
+
+    pub fn automatic_compaction_due(&self) -> bool {
+        self.automatic_compaction_decision() == CacheCompactionDecision::Ready
+    }
+
     /// Reconcile the authorized root and only descend into directories whose
     /// observed identity or modification time changed. New directories are
     /// scanned recursively so their initial subtree is immediately usable.
@@ -390,12 +469,31 @@ impl Session {
             &self.issues,
             cancel,
         )?;
+        let required_bytes = (data.len() as u64).saturating_add(32);
+        let cache_directory = self
+            .path
+            .parent()
+            .ok_or_else(|| io::Error::other("no se pudo determinar el directorio de caché"))?;
+        let Some((_, free_bytes)) = storage::volume_capacity(cache_directory) else {
+            return Err(io::Error::other(
+                "no se pudo comprobar el espacio libre para compactar la caché",
+            ));
+        };
+        if free_bytes < required_bytes {
+            return Err(io::Error::other(format!(
+                "espacio insuficiente para compactar la caché: se requieren {required_bytes} bytes y hay {free_bytes} disponibles"
+            )));
+        }
         let bytes = save_base(&self.path, &data, cancel)?;
         self.end = bytes;
         self.disk_bytes = bytes;
         self.written_bytes = bytes;
+        self.base_bytes = bytes;
+        self.journal_bytes = 0;
+        self.journal_replay_ms = 0;
         self.records = 0;
         self.recovered_tail = false;
+        self.last_compaction = Some(now());
         self.update_ms = start.elapsed().as_millis();
         self.consulted = 0;
         self.changes = Changes::default();
@@ -404,6 +502,189 @@ impl Session {
     pub fn is_persistent(&self) -> bool {
         self._lock.is_some()
     }
+
+    pub fn ports_detail_view(
+        &mut self,
+        path: &Path,
+        verify_surface: bool,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<Arc<Index>> {
+        if !ports::is_installation_path(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "la ruta no es una instalación inmediata de Ports",
+            ));
+        }
+        if verify_surface {
+            let parent = path.parent().unwrap_or_else(|| Path::new(""));
+            self.update(parent, false, cancel, progress)?;
+        }
+        let root = self
+            .index
+            .find(path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "instalación Ports ausente"))?;
+        let node = &self.index.nodes()[root as usize];
+        let expected = ports::IdentityStamp {
+            identity: node.identity,
+            modified_ns: node.modified_ns,
+            generation: node.aggregate_generation.unwrap_or(0),
+        };
+        let cache_directory = self
+            .path
+            .parent()
+            .ok_or_else(|| io::Error::other("no se pudo determinar el directorio de caché"))?;
+        // Smart detail openings must reconcile the actual subtree. A nested
+        // change does not necessarily update the installation directory stamp,
+        // so the secondary cache alone cannot prove freshness here.
+        let mut detailed = if self.deep_ports && !verify_surface {
+            ports::load_segment(cache_directory, &self.scope, path, expected, cancel)?
+        } else {
+            None
+        };
+        if detailed.is_none() {
+            let adapter = storage::open_root(&self.scope.logical_root)?;
+            let sub = Subtree {
+                adapter,
+                prefix: path.to_owned(),
+            };
+            let before = sub
+                .directory_stamp(Path::new(""))?
+                .ok_or_else(|| io::Error::other("no se pudo validar la instalación Ports"))?;
+            let scan = scanner::scan(
+                &sub,
+                path.file_name().unwrap_or_default().to_owned(),
+                ScanLimits::default(),
+                cancel,
+                progress,
+            )?;
+            if scan.status != ScanStatus::Complete || cancel.load(Ordering::Acquire) {
+                return Err(io::Error::other(
+                    "el detalle de Ports no se completó; el índice principal permanece disponible",
+                ));
+            }
+            if sub.directory_stamp(Path::new(""))? != Some(before) {
+                return Err(io::Error::other(
+                    "la instalación Ports cambió durante la exploración detallada",
+                ));
+            }
+            detailed = Some(scan.index);
+            let generation = ports::next_generation();
+            if self.deep_ports && self.is_persistent() {
+                ports::save_segment(
+                    cache_directory,
+                    &self.scope,
+                    path,
+                    detailed.as_ref().expect("detail index just created"),
+                    0,
+                    ports::IdentityStamp {
+                        identity: detailed.as_ref().unwrap().nodes()[0].identity,
+                        modified_ns: detailed.as_ref().unwrap().nodes()[0].modified_ns,
+                        generation,
+                    },
+                    cancel,
+                )?;
+            }
+            self.persist_ports_aggregate(path, detailed.as_ref().unwrap(), generation, cancel)?;
+        }
+        let detailed = detailed.expect("detail index was loaded or scanned");
+        let mut composite = self.index.as_ref().clone();
+        composite.replace_branch(path, &detailed, now(), codec::MAX_NODES)?;
+        Ok(Arc::new(composite))
+    }
+
+    fn persist_ports_aggregate(
+        &mut self,
+        path: &Path,
+        detailed: &Index,
+        generation: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        if self.records >= MAX_RECORDS {
+            return Err(io::Error::other("límite de diario; reconstruir con F"));
+        }
+        let at = now();
+        let mut aggregate = detailed.clone();
+        aggregate.aggregate_directory(Path::new(""), generation)?;
+        let mut data = vec![2];
+        codec::put_u64(&mut data, (self.records + 1) as u64);
+        codec::put_u64(&mut data, at);
+        codec::put_path(&mut data, path)?;
+        codec::put_tree(&mut data, &aggregate, 0, cancel)?;
+        if data.len() > codec::MAX_FRAME || self.end + data.len() as u64 + 20 > MAX_DISK {
+            return Err(io::Error::other("límite de caché; reconstruir con F"));
+        }
+        let changes = Arc::make_mut(&mut self.index).replace_branch(
+            path,
+            &aggregate,
+            at,
+            codec::MAX_NODES,
+        )?;
+        self.changes = changes;
+        self.consulted = detailed.nodes().len() as u64;
+        self.last_verified = Some(at);
+        self.written_bytes = 0;
+        if self.is_persistent() {
+            let mut file = OpenOptions::new().write(true).open(&self.path)?;
+            file.set_len(self.end)?;
+            file.seek(std::io::SeekFrom::Start(self.end))?;
+            let bytes = codec::write_frame(&mut file, &data)?;
+            file.sync_all()?;
+            self.end += bytes;
+            self.disk_bytes = self.end;
+            self.journal_bytes = self.journal_bytes.saturating_add(bytes);
+            self.written_bytes = bytes;
+            self.records += 1;
+            self.recovered_tail = false;
+        }
+        Ok(())
+    }
+
+    pub fn configure_deep_ports(
+        &mut self,
+        enabled: bool,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<u64> {
+        if self.deep_ports == enabled {
+            return Ok(0);
+        }
+        let Some(cache_directory) = self.path.parent() else {
+            self.deep_ports = enabled;
+            return Ok(0);
+        };
+        if enabled {
+            self.deep_ports = true;
+            let installations = ports::installation_paths(&self.index);
+            let mut built = 0u64;
+            for installation in installations {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                let Some(id) = self.index.find(&installation) else {
+                    continue;
+                };
+                if self.index.nodes()[id as usize]
+                    .aggregate_generation
+                    .is_none()
+                {
+                    continue;
+                }
+                let _view = self.ports_detail_view(&installation, false, cancel, progress)?;
+                built = built.saturating_add(1);
+            }
+            Ok(built)
+        } else {
+            let removed = ports::remove_valid_segments_except(
+                cache_directory,
+                &self.scope,
+                &std::collections::HashSet::new(),
+            )?;
+            self.deep_ports = false;
+            Ok(removed as u64)
+        }
+    }
+
     pub fn directories(&self, path: &Path) -> Vec<DirectorySummary> {
         self.index.directories(path)
     }
@@ -436,6 +717,7 @@ impl Session {
         file.sync_all()?;
         self.end += bytes;
         self.disk_bytes = self.end;
+        self.journal_bytes = self.journal_bytes.saturating_add(bytes);
         self.written_bytes = bytes;
         self.records += 1;
         self.last_verified = Some(at);
@@ -475,12 +757,18 @@ fn header(
     Ok(data)
 }
 
-fn save_base(path: &Path, data: &[u8], cancel: &AtomicBool) -> io::Result<u64> {
+fn save_atomic(
+    path: &Path,
+    magic: &[u8; 8],
+    version: u32,
+    data: &[u8],
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
     let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), now()));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
-        file.write_all(codec::MAGIC)?;
-        file.write_all(&codec::VERSION.to_le_bytes())?;
+        file.write_all(magic)?;
+        file.write_all(&version.to_le_bytes())?;
         let bytes = codec::write_frame(&mut file, data)? + 12;
         if cancel.load(Ordering::Acquire) {
             return Err(cancelled());
@@ -503,6 +791,10 @@ fn save_base(path: &Path, data: &[u8], cancel: &AtomicBool) -> io::Result<u64> {
     result
 }
 
+fn save_base(path: &Path, data: &[u8], cancel: &AtomicBool) -> io::Result<u64> {
+    save_atomic(path, codec::MAGIC, codec::VERSION, data, cancel)
+}
+
 /// Open a cache or build it on first use. Corruption requires an explicit rebuild.
 pub fn open(
     root: &Path,
@@ -511,14 +803,34 @@ pub fn open(
     cancel: &AtomicBool,
     progress: &Mutex<ScanProgress>,
 ) -> io::Result<Session> {
+    open_with_options(root, cache_dir, rebuild, false, cancel, progress)
+}
+
+pub fn open_with_options(
+    root: &Path,
+    cache_dir: &Path,
+    rebuild: bool,
+    deep_ports: bool,
+    cancel: &AtomicBool,
+    progress: &Mutex<ScanProgress>,
+) -> io::Result<Session> {
     let start = Instant::now();
+    let mut rebuild = rebuild;
+    let mut regenerated_legacy = false;
+    crate::startup_trace::event("cache_open_enter", "");
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled());
     }
+    let stage_started = Instant::now();
     let scope = match identity::identify(root) {
         Ok(scope) => scope,
         Err(error) => return scan_without_cache(root, error, cancel, progress),
     };
+    crate::startup_trace::event(
+        "cache_root_identity_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    let stage_started = Instant::now();
     let prospective = prospective_directory(cache_dir)?;
     #[cfg(target_os = "linux")]
     if storage::protected_system_path(&prospective) {
@@ -557,7 +869,30 @@ pub fn open(
         .open(path.with_extension("lock"))?;
     lock.try_lock()
         .map_err(|e| io::Error::other(format!("caché en uso: {e}")))?;
+    crate::startup_trace::event(
+        "cache_location_and_lock_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    if !rebuild && path.try_exists()? {
+        let mut old_file = File::open(&path)?;
+        let mut old_magic = [0; 8];
+        if old_file.read_exact(&mut old_magic).is_ok() && &old_magic == b"RTCACHE3" {
+            rebuild = true;
+            regenerated_legacy = true;
+            progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current_reason =
+                "Regenerando caché incompatible. El primer escaneo puede tardar varios minutos."
+                    .into();
+            crate::startup_trace::event("legacy_cache_regeneration_started", "format=RTCACHE3");
+        }
+    }
     if rebuild || !path.try_exists()? {
+        crate::startup_trace::event(
+            "cache_initial_scan_started",
+            format_args!("rebuild={rebuild}"),
+        );
         let adapter = storage::open_root(root)?;
         let scan_start = Instant::now();
         let result = scanner::scan(
@@ -568,6 +903,14 @@ pub fn open(
             progress,
         )?;
         let scan_ms = scan_start.elapsed().as_millis();
+        crate::startup_trace::event(
+            "cache_initial_scan_complete",
+            format_args!(
+                "duration_ms={scan_ms} nodes={} status={:?}",
+                result.index.nodes().len(),
+                result.status
+            ),
+        );
         if result.status == ScanStatus::Cancelled || cancel.load(Ordering::Acquire) {
             return Err(cancelled());
         }
@@ -582,6 +925,31 @@ pub fn open(
         let at = now();
         let mut index = result.index;
         if result.status == ScanStatus::Complete {
+            let installations = ports::installation_paths(&index);
+            for installation in &installations {
+                let id = index
+                    .find(installation)
+                    .ok_or_else(|| io::Error::other("instalación Ports desapareció del escaneo"))?;
+                let generation = ports::next_generation();
+                if deep_ports {
+                    let node = &index.nodes()[id as usize];
+                    ports::save_segment(
+                        &dir,
+                        &scope,
+                        installation,
+                        &index,
+                        id,
+                        ports::IdentityStamp {
+                            identity: node.identity,
+                            modified_ns: node.modified_ns,
+                            generation,
+                        },
+                        cancel,
+                    )?;
+                }
+                index.aggregate_directory(installation, generation)?;
+            }
+            index.compact_storage();
             index.mark_verified(at);
         }
         let issues: Vec<_> = result
@@ -593,6 +961,14 @@ pub fn open(
         let save_start = Instant::now();
         let data = header(&scope, &index, full, full, &issues, cancel)?;
         let bytes = save_base(&path, &data, cancel)?;
+        if result.status == ScanStatus::Complete {
+            let keep: std::collections::HashSet<_> = if deep_ports {
+                ports::installation_paths(&index).into_iter().collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            ports::remove_valid_segments_except(&dir, &scope, &keep)?;
+        }
         let save_ms = save_start.elapsed().as_millis();
         return Ok(Session {
             scope,
@@ -610,10 +986,16 @@ pub fn open(
             changes: Changes::default(),
             issues,
             recovered_tail: false,
+            deep_ports,
+            regenerated_legacy_cache: regenerated_legacy,
             path,
             _lock: Some(lock),
             end: bytes,
             records: 0,
+            base_bytes: bytes,
+            journal_bytes: 0,
+            journal_replay_ms: 0,
+            last_compaction: None,
             poisoned: false,
         });
     }
@@ -622,7 +1004,6 @@ pub fn open(
     if disk_bytes > MAX_DISK {
         return Err(invalid());
     }
-    use std::io::Read;
     let mut file = io::BufReader::with_capacity(64 * 1024, file);
     let mut magic = [0; 8];
     let mut version = [0; 4];
@@ -632,6 +1013,7 @@ pub fn open(
     if &magic != codec::MAGIC || !(1..=codec::VERSION).contains(&version) {
         return Err(invalid());
     }
+    let base_started = Instant::now();
     let ((mut index, full, base_verified, issues), base_bytes) =
         codec::read_frame(&mut file, disk_bytes.saturating_sub(12), cancel, |d| {
             if d.byte()? != 0 || d.byte()? != if cfg!(windows) { 1 } else { 2 } {
@@ -666,9 +1048,19 @@ pub fn open(
             Ok((index, full, base_verified, issues))
         })?
         .ok_or_else(invalid)?;
+    crate::startup_trace::event(
+        "cache_base_decode_complete",
+        format_args!(
+            "duration_us={} nodes={} base_bytes={base_bytes}",
+            base_started.elapsed().as_micros(),
+            index.nodes().len()
+        ),
+    );
     let mut end = 12 + base_bytes;
     let mut records = 0;
     let mut verified = base_verified;
+    let base_storage_bytes = 12u64 + base_bytes;
+    let journal_started = Instant::now();
     let recovered = loop {
         if cancel.load(Ordering::Acquire) {
             return Err(cancelled());
@@ -770,6 +1162,15 @@ pub fn open(
         verified = Some(at);
         end += frame_bytes;
     };
+    let journal_replay_us = journal_started.elapsed().as_micros();
+    crate::startup_trace::event(
+        "cache_journal_replay_complete",
+        format_args!(
+            "duration_us={} records={records} journal_bytes={} recovered_tail={recovered}",
+            journal_replay_us,
+            disk_bytes.saturating_sub(12 + base_bytes)
+        ),
+    );
     Ok(Session {
         scope,
         index: Arc::new(index),
@@ -786,6 +1187,12 @@ pub fn open(
         changes: Changes::default(),
         issues,
         recovered_tail: recovered,
+        deep_ports,
+        regenerated_legacy_cache: false,
+        base_bytes: base_storage_bytes,
+        journal_bytes: disk_bytes.saturating_sub(base_storage_bytes),
+        journal_replay_ms: journal_replay_us / 1000,
+        last_compaction: None,
         path,
         _lock: Some(lock),
         end,
@@ -800,6 +1207,7 @@ fn scan_without_cache(
     cancel: &AtomicBool,
     progress: &Mutex<ScanProgress>,
 ) -> io::Result<Session> {
+    crate::startup_trace::event("cache_scan_without_persistence_started", "");
     // Never load or write persistent data when the volume identity is uncertain.
     let adapter = storage::open_root(root)?;
     let real_root = root.canonicalize()?;
@@ -856,6 +1264,12 @@ fn scan_without_cache(
         changes: Changes::default(),
         issues,
         recovered_tail: false,
+        deep_ports: false,
+        regenerated_legacy_cache: false,
+        base_bytes: 0,
+        journal_bytes: 0,
+        journal_replay_ms: 0,
+        last_compaction: None,
         path: PathBuf::new(),
         _lock: None,
         end: 0,
@@ -897,7 +1311,20 @@ impl Session {
         if self.poisoned {
             return Err(io::Error::other("sesión inválida; volver a cargar"));
         }
-        let result = self.update_inner(path, recursive, cancel, progress);
+        let installation = ports::installation_root(path).filter(|installation| {
+            self.index.find(installation).is_some_and(|id| {
+                self.index.nodes()[id as usize]
+                    .aggregate_generation
+                    .is_some()
+            })
+        });
+        let result = if let Some(installation) = installation {
+            let parent = installation.parent().unwrap_or_else(|| Path::new(""));
+            self.update_inner(parent, false, cancel, progress)
+                .and_then(|()| self.update_inner(&installation, true, cancel, progress))
+        } else {
+            self.update_inner(path, recursive, cancel, progress)
+        };
         if result.is_err() {
             self.poisoned = true;
             Arc::make_mut(&mut self.index).invalidate(Path::new(""));
@@ -938,7 +1365,7 @@ impl Session {
         codec::put_u64(&mut data, (self.records + 1) as u64);
         codec::put_u64(&mut data, at);
         codec::put_path(&mut data, path)?;
-        let (entries, tree, consulted) = if recursive {
+        let (entries, mut tree, consulted) = if recursive {
             let sub = Subtree {
                 adapter,
                 prefix: path.to_owned(),
@@ -958,7 +1385,6 @@ impl Session {
             if sub.directory_stamp(Path::new(""))? != Some(stamp) {
                 return Err(io::Error::other("la rama cambió durante la lectura"));
             }
-            codec::put_tree(&mut data, &result.index, 0, cancel)?;
             (Vec::new(), Some(result.index), result.progress.entries)
         } else {
             let mut reader = adapter.open_directory(path)?;
@@ -994,6 +1420,38 @@ impl Session {
             let n = entries.len() as u64;
             (entries, None, n)
         };
+        if ports::is_installation_path(path)
+            && let Some(branch) = tree.as_mut()
+        {
+            self.index
+                .find(path)
+                .ok_or_else(|| io::Error::other("instalación Ports no está indexada"))?;
+            let scanned_root = &branch.nodes()[0];
+            let identity = scanned_root.identity;
+            let modified_ns = scanned_root.modified_ns;
+            let generation = ports::next_generation();
+            if self.deep_ports {
+                ports::save_segment(
+                    self.path.parent().ok_or_else(|| {
+                        io::Error::other("no se pudo determinar el directorio de caché")
+                    })?,
+                    &self.scope,
+                    path,
+                    branch,
+                    0,
+                    ports::IdentityStamp {
+                        identity,
+                        modified_ns,
+                        generation,
+                    },
+                    cancel,
+                )?;
+            }
+            branch.aggregate_directory(Path::new(""), generation)?;
+        }
+        if let Some(branch) = &tree {
+            codec::put_tree(&mut data, branch, 0, cancel)?;
+        }
         if cancel.load(Ordering::Acquire) {
             return Err(cancelled());
         }
@@ -1002,11 +1460,19 @@ impl Session {
         }
         // Validate on the live index before appending. Any write failure invalidates
         // the session, which the caller must discard.
-        let changes = if let Some(tree) = tree {
+        let mut changes = if let Some(tree) = tree {
             Arc::make_mut(&mut self.index).replace_branch(path, &tree, at, codec::MAX_NODES)?
         } else {
             Arc::make_mut(&mut self.index).refresh_listing(path, &entries, at, codec::MAX_NODES)?
         };
+        if let Some(id) = self.index.find(path)
+            && self.index.nodes()[id as usize]
+                .aggregate_generation
+                .is_some()
+            && changes.modified == 0
+        {
+            changes.modified = 1;
+        }
         self.changes = changes;
         self.consulted = consulted;
         self.last_verified = Some(at);
@@ -1025,9 +1491,36 @@ impl Session {
             file.sync_all()?;
             self.end += bytes;
             self.disk_bytes = self.end;
+            self.journal_bytes = self.journal_bytes.saturating_add(bytes);
             self.written_bytes = bytes;
             self.records += 1;
             self.recovered_tail = false;
+        }
+        if path == Path::new("")
+            || self.index.find(path).is_some_and(|id| {
+                self.index.nodes()[id as usize]
+                    .name
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("ports")
+            })
+        {
+            let keep: std::collections::HashSet<_> = if self.deep_ports {
+                ports::installation_paths(&self.index)
+                    .into_iter()
+                    .filter(|installation| {
+                        self.index.find(installation).is_some_and(|id| {
+                            self.index.nodes()[id as usize]
+                                .aggregate_generation
+                                .is_some()
+                        })
+                    })
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            if let Some(cache_directory) = self.path.parent() {
+                ports::remove_valid_segments_except(cache_directory, &self.scope, &keep)?;
+            }
         }
         self.update_ms = start.elapsed().as_millis();
         Ok(())
@@ -1083,6 +1576,284 @@ mod tests {
         let reopened = open(&root, &cache_path, false, &cancel, &progress).unwrap();
         assert!(!reopened.index.nodes()[reopened.index.find(branch).unwrap() as usize].complete);
         drop(reopened);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compaction_preserves_incomplete_state_and_clears_journal() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-compact-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("branch")).unwrap();
+        fs::write(root.join("branch/game.rom"), b"fixture").unwrap();
+        let progress = Mutex::new(ScanProgress::default());
+        let cancel = AtomicBool::new(false);
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        session.mark_stale(Path::new("branch")).unwrap();
+        let branch = session.index.find(Path::new("branch")).unwrap();
+        assert!(!session.index.nodes()[branch as usize].complete);
+        assert!(session.cache_diagnostics().journal_bytes > 0);
+
+        session.compact(&cancel).unwrap();
+        let diagnostics = session.cache_diagnostics();
+        assert_eq!(diagnostics.journal_bytes, 0);
+        assert_eq!(diagnostics.records, 0);
+        assert!(diagnostics.last_compaction.is_some());
+        assert!(!session.index.nodes()[branch as usize].complete);
+        drop(session);
+
+        let reopened = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        let branch = reopened.index.find(Path::new("branch")).unwrap();
+        assert!(!reopened.index.nodes()[branch as usize].complete);
+        assert_eq!(reopened.cache_diagnostics().journal_bytes, 0);
+        drop(reopened);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn automatic_compaction_requires_all_conservative_thresholds() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-compact-policy-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        let mut session = open(
+            &root,
+            &cache_path,
+            false,
+            &AtomicBool::new(false),
+            &Mutex::default(),
+        )
+        .unwrap();
+        assert!(!session.automatic_compaction_due());
+
+        session.records = AUTO_COMPACT_MIN_RECORDS;
+        session.base_bytes = 2 * 1024 * 1024;
+        session.journal_bytes = AUTO_COMPACT_MIN_JOURNAL_BYTES;
+        assert!(session.automatic_compaction_due());
+        session.journal_bytes = session.base_bytes - 1;
+        assert!(!session.automatic_compaction_due());
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ports_are_aggregated_by_default_and_details_load_on_demand() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-ports-aggregate-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("ports/game/data")).unwrap();
+        fs::write(root.join("ports/game/data/rom.bin"), b"1234567").unwrap();
+        fs::write(root.join("ports/readme.txt"), b"outside install").unwrap();
+
+        let progress = Mutex::new(ScanProgress::default());
+        let cancel = AtomicBool::new(false);
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        assert_eq!(session.index.nodes().len(), session.index.active_len());
+        let install_path = Path::new("ports/game");
+        let install = session.index.find(install_path).unwrap();
+        assert!(
+            session.index.nodes()[install as usize]
+                .aggregate_generation
+                .is_some()
+        );
+        assert_eq!(
+            session.index.nodes()[install as usize].first_child,
+            crate::filesystem::index::NONE
+        );
+        assert_eq!(session.index.nodes()[install as usize].logical, 7);
+        assert!(!cache_path.join("ports").exists());
+
+        let detail = session
+            .ports_detail_view(install_path, false, &cancel, &progress)
+            .unwrap();
+        assert!(detail.find(Path::new("ports/game/data/rom.bin")).is_some());
+        assert!(
+            session
+                .index
+                .find(Path::new("ports/game/data/rom.bin"))
+                .is_none()
+        );
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deep_ports_cache_round_trips_and_smart_detail_refreshes_nested_changes() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-ports-deep-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("ports/game/data")).unwrap();
+        fs::write(root.join("ports/game/data/old.bin"), b"old").unwrap();
+        let progress = Mutex::new(ScanProgress::default());
+        let cancel = AtomicBool::new(false);
+        let install_path = Path::new("ports/game");
+        let mut session =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        assert!(
+            ports::cache_directory(&cache_path)
+                .read_dir()
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "rtc"))
+        );
+        let cached_detail = session
+            .ports_detail_view(install_path, false, &cancel, &progress)
+            .unwrap();
+        assert!(
+            cached_detail
+                .find(Path::new("ports/game/data/old.bin"))
+                .is_some()
+        );
+        let moved_install = root.join("ports/game-disabled");
+        fs::rename(root.join("ports/game"), &moved_install).unwrap();
+        assert!(
+            session
+                .ports_detail_view(install_path, false, &cancel, &progress)
+                .unwrap()
+                .find(Path::new("ports/game/data/old.bin"))
+                .is_some()
+        );
+        fs::rename(&moved_install, root.join("ports/game")).unwrap();
+
+        // Changing a deep child leaves the installation root stamp unchanged.
+        // A Smart detail opening must therefore rescan the subtree instead of
+        // treating the secondary cache's root identity as proof of freshness.
+        fs::write(root.join("ports/game/data/new.bin"), b"new-content").unwrap();
+        let refreshed = session
+            .ports_detail_view(install_path, true, &cancel, &progress)
+            .unwrap();
+        assert!(
+            refreshed
+                .find(Path::new("ports/game/data/new.bin"))
+                .is_some()
+        );
+        assert_eq!(
+            refreshed.nodes()[refreshed.find(install_path).unwrap() as usize].logical,
+            14
+        );
+        assert_eq!(
+            session.index.nodes()[session.index.find(install_path).unwrap() as usize].logical,
+            14
+        );
+        drop(session);
+
+        let mut reopened =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        let aggregate = reopened.index.find(install_path).unwrap();
+        assert_eq!(reopened.index.nodes()[aggregate as usize].logical, 14);
+        assert!(
+            reopened
+                .ports_detail_view(install_path, false, &cancel, &progress)
+                .unwrap()
+                .find(Path::new("ports/game/data/new.bin"))
+                .is_some()
+        );
+        drop(reopened);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn prolonged_session_persists_many_small_updates_without_losing_index_state() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-cache-long-session-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(root.join("branch")).unwrap();
+        let progress = Mutex::new(ScanProgress::default());
+        let cancel = AtomicBool::new(false);
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        for n in 0..128 {
+            fs::write(
+                root.join("branch").join(format!("entry-{n:04}.rom")),
+                [n as u8],
+            )
+            .unwrap();
+            session
+                .update(Path::new("branch"), false, &cancel, &progress)
+                .unwrap();
+        }
+        assert_eq!(session.cache_diagnostics().records, 128);
+        assert!(!session.automatic_compaction_due());
+        let branch = session.index.find(Path::new("branch")).unwrap();
+        let expected_entries = session.index.subtree_entries(branch);
+        assert_eq!(expected_entries, 129);
+        session.compact(&cancel).unwrap();
+        drop(session);
+        let reopened = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+        let branch = reopened.index.find(Path::new("branch")).unwrap();
+        assert_eq!(reopened.index.subtree_entries(branch), expected_entries);
+        assert_eq!(reopened.cache_diagnostics().records, 0);
+        drop(reopened);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rtcache3_is_regenerated_without_touching_the_scanned_fixture() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-legacy-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(root.join("ports/game")).unwrap();
+        fs::write(root.join("ports/game/keep.rom"), b"untouched").unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+        let scope = identity::identify(&root).unwrap();
+        let mut key = Vec::new();
+        codec::put_scope(&mut key, &scope).unwrap();
+        let cache_file = cache_dir.join(format!("rt-{:016x}.rtc", codec::checksum(&key)));
+        fs::write(&cache_file, b"RTCACHE3legacy fixture").unwrap();
+
+        let progress = Mutex::new(ScanProgress::default());
+        let session = open(&root, &cache_dir, false, &AtomicBool::new(false), &progress).unwrap();
+        assert!(session.regenerated_legacy_cache);
+        assert_eq!(&fs::read(&cache_file).unwrap()[..8], b"RTCACHE4");
+        assert_eq!(
+            fs::read(root.join("ports/game/keep.rom")).unwrap(),
+            b"untouched"
+        );
+        drop(session);
         let _ = fs::remove_dir_all(dir);
     }
 

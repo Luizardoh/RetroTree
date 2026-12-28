@@ -40,6 +40,10 @@ Alpha 5 incorpora la corrección de la regresión RT-003 y la actualización vis
 
 Alpha 6 corrige RT-009: el worker refresca en orden los directorios padre afectados antes de volver a reconciliar directorios objetivo que aún existen. Una prueba automatizada usa un fixture temporal y comprueba que la observación del directorio hijo coincide con el sistema de archivos después de una eliminación. La versión del analizador es `0.1.0-alpha.6`; Manager permanece en `0.1.0-alpha.1`. La validación física de RT-009 en XF40H se completó el 27 de diciembre de 2026 en modo Manual. La validación cubre los escenarios evaluados y no constituye una certificación exhaustiva de seguridad. RT-013 se mantiene abierta porque todavía no se ha reproducido un fallo independiente de navegación una vez terminada la reconciliación.
 
+### Alpha 6.5 — candidato de estabilización de caché
+
+La candidata `0.1.0-alpha.6.5` consolida la compactación adaptativa de la Fase A y continúa la Fase B con agregados de Ports y segmentos secundarios opcionales. La regeneración completa RTCACHE3 → RTCACHE4 es intencional. La primera apertura puede requerir un escaneo prolongado, preserva preferencias y no toca archivos ROM. La apertura de detalles Ports en Smart verifica la instalación solicitada. Windows x64 valida fixtures, persistencia y builds. La validación Linux/ARM64, la prueba física de caché y el perfil de RAM quedan pendientes. Esta candidatura no cierra RT-016 mediante una afirmación de causa raíz y no cambia las incidencias UI asignadas a Alpha 7–9.
+
 ### Estabilización previa a Beta 1
 
 La ronda de pruebas funcionales de Alpha 5 quedó cerrada por confirmación del usuario. El cierre no cambia el estado individual de las incidencias de BUGS.md. La auditoría de RT-001–RT-014 recomienda distribuir la estabilización entre versiones acotadas. No hay una versión reservada para internacionalización.

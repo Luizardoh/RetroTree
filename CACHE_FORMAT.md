@@ -1,6 +1,6 @@
 # Caché persistente de RetroTree
 
-Formato v2 aceptado provisionalmente en fase 3. La lectura de v1 sigue disponible. Las pruebas físicas de FAT/exFAT y recuperación ante cortes eléctricos permanecen pendientes.
+Formato RTCACHE4/v2, introducido para la candidata Alpha 6.5. RTCACHE3 no se migra y se regenera en la primera apertura. Las pruebas físicas de FAT/exFAT y recuperación ante cortes eléctricos permanecen pendientes.
 
 ## Elección
 
@@ -15,11 +15,11 @@ Se eligió un formato binario propio con base y diario. Permite controlar límit
 
 Referencias consultadas: [bincode](https://docs.rs/bincode/2.0.1/bincode/), [postcard](https://docs.rs/postcard/latest/postcard/), [transacciones SQLite](https://www.sqlite.org/atomiccommit.html), [WAL de SQLite](https://www.sqlite.org/wal.html). No se midieron estas alternativas en condiciones equivalentes.
 
-## Formato v2
+## Formato RTCACHE4/v2
 
-Todos los enteros son little-endian. La cabecera contiene `RTCACHE3` y una versión u32. Cada registro contiene longitud u64, contenido, checksum FNV-1a de 64 bits y marcador `CMIT`. El checksum detecta daños accidentales y carece de autenticación criptográfica.
+Todos los enteros son little-endian. La cabecera contiene `RTCACHE4` y una versión u32. Cada registro contiene longitud u64, contenido, checksum FNV-1a de 64 bits y marcador `CMIT`. El checksum detecta daños accidentales y carece de autenticación criptográfica.
 
-La base (tipo 0) contiene plataforma, identidad del volumen y del directorio raíz, raíz lógica y real, fecha del último escaneo completo y de la última verificación, muestras de errores y árbol. Los nodos se escriben en orden de padres anteriores a hijos, con índice de padre u32, nombre nativo, tipo, tamaños opcionales, modificación en nanosegundos, identidad opcional de enlace duro, completitud propia y fecha de verificación. Cada campo opcional lleva una etiqueta de presencia. Los nombres son UTF-16LE sin pérdida en Windows y bytes nativos en Linux. Las rutas relativas se codifican por componentes. Los tamaños de directorios se reconstruyen a partir de sus hijos. La versión 1 sigue siendo legible; carece de fecha global de última verificación en la base. Compactar la convierte a v2.
+La base (tipo 0) contiene plataforma, identidad del volumen y del directorio raíz, raíz lógica y real, fecha del último escaneo completo y de la última verificación, muestras de errores y árbol. Los nodos se escriben en orden de padres anteriores a hijos, con índice de padre u32, nombre nativo, tipo, tamaños opcionales, modificación en nanosegundos, identidad opcional de enlace duro, completitud propia y fecha de verificación. Los agregados de Ports incluyen generación, tamaño lógico y tamaño asignado opcional. Cada campo opcional lleva una etiqueta de presencia. Los nombres son UTF-16LE sin pérdida en Windows y bytes nativos en Linux. Las rutas relativas se codifican por componentes. Los directorios no agregados reconstruyen tamaños a partir de sus hijos. Los lectores previos a RTCACHE4 no pueden interpretar estos agregados.
 
 El diario contiene secuencia, fecha y ruta relativa. El tipo 3 guarda nombres eliminados y entradas añadidas o modificadas de un directorio. El tipo 2 guarda una rama completa solicitada explícitamente. El lector admite también el tipo 1 de listado completo. No hay compresión. Límites actuales de 2 millones de nodos, profundidad 256 en la lectura, 256 MiB por registro, 1 GiB por archivo y 10.000 registros de diario.
 
@@ -47,6 +47,12 @@ La lectura usa un `BufReader` de 64 KiB. El checksum se calcula mientras se deco
 
 La acción explícita K genera una base nueva desde el índice en RAM sin recorrer la raíz. Conserva las fechas, las marcas de completitud y los errores. Usa el mismo reemplazo mediante temporal que una reconstrucción. La escritura requiere espacio para la base nueva y memoria temporal para serializarla. La cancelación antes del reemplazo conserva el archivo anterior.
 
-No hay compactación automática. Conviene considerarla cuando el diario represente una fracción importante de la base o acumule miles de registros y su reproducción afecte al arranque. Comparar los bytes del diario con el tamaño de la base y medir el tiempo de carga ayuda a decidir. Cerca de 10.000 registros o 1 GiB se debe compactar o reconstruir antes de añadir más cambios. Compactar escribe toda la base y consume ciclos de escritura de la tarjeta.
+La compactación explícita K genera una base nueva desde el índice en RAM. El worker también puede compactar automáticamente después del primer mapa cuando hay sesión persistente válida, al menos 512 registros, journal de al menos 4 MiB y journal no menor que la base. El replay no es un requisito de política. La tarea se serializa con las mutaciones, reutiliza el reemplazo atómico y no se exige al cerrar. Los umbrales son una heurística conservadora inicial, no un valor óptimo demostrado. La instrumentación de `RETROTREE_STARTUP_TRACE=1` registra activación, tamaños y duración real.
+
+## Segmentos secundarios de Ports
+
+El directorio `ports/` al lado del archivo principal guarda archivos `RTCPORT1` separados por instalación inmediata. Cada segmento contiene el scope, ruta relativa, identidad, marca de modificación, generación agregada y árbol detallado con checksum. Se escribe en temporal, sincroniza datos y reemplaza atómicamente. Solo se lee para su misma raíz y generación. Una apertura Smart de detalles vuelve a escanear la instalación para detectar cambios anidados que no cambian el sello de la raíz. El modo manual puede reutilizar un segmento válido. El escaneo profundo persistente está desactivado por defecto. Los segmentos no autorizan borrados y su limpieza no recorre directorios externos.
+
+Un cambio incompatible o corrupción de RTCACHE3 inicia regeneración completa con escaneo de la raíz. Las preferencias no están dentro de esa caché. Un resultado parcial o cancelado conserva la caché previa. Un segmento antiguo solo se limpia tras guardarse correctamente una nueva base.
 
 En FAT/exFAT deben comprobarse en hardware el reemplazo, bloqueo, sincronización y recuperación ante pérdida de energía. Sus marcas de tiempo y su resolución pueden limitar la detección de cambios del mismo tamaño. Una identidad de volumen no verificable activa el escaneo en memoria sin persistencia. No se ha validado un corte eléctrico real ni la semántica de estos sistemas en ROCKNIX.

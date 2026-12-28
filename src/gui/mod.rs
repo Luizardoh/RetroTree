@@ -125,6 +125,7 @@ enum Command {
     DeleteSelected,
     ModeMenu,
     Mode(Mode),
+    DeepPorts,
     Rebuild,
     Reload,
     Compact,
@@ -145,6 +146,7 @@ impl Command {
             Self::ClearSelection => IconName::Close,
             Self::ModeMenu => IconName::Settings,
             Self::Mode(_) => IconName::Settings,
+            Self::DeepPorts => IconName::Settings,
             Self::Reload | Self::Compact => IconName::Database,
             Self::Cancel => IconName::Close,
             Self::Exit => IconName::ArrowBack,
@@ -298,6 +300,21 @@ fn save_mode(dir: &std::path::Path, mode: Mode) -> std::io::Result<()> {
     };
     std::fs::write(dir.join("scan-mode"), value)
 }
+fn load_deep_ports(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(dir.join("deep-ports")).is_ok_and(|value| value.trim() == "enabled")
+}
+fn save_deep_ports(dir: &std::path::Path, enabled: bool) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(std::io::Error::other(
+            "directorio de preferencias no configurado",
+        ));
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(
+        dir.join("deep-ports"),
+        if enabled { "enabled\n" } else { "disabled\n" },
+    )
+}
 fn icon_for(k: EntryKind) -> IconName {
     match k {
         EntryKind::Directory => IconName::Folder,
@@ -332,6 +349,9 @@ struct App {
     startup_cache_check: bool,
     browser: Browser,
     mode: Mode,
+    deep_ports: bool,
+    pending_ports_open: Option<PathBuf>,
+    ports_detail_prefix: Option<PathBuf>,
     scene: Scene,
     modal: Option<Modal>,
     message: String,
@@ -367,13 +387,30 @@ impl App {
         self.worker.is_some() && self.activity == "Verificando cambios detectables…"
     }
 
+    fn auto_compacting(&self) -> bool {
+        self.worker.is_some() && self.activity == "Mantenimiento de caché en segundo plano…"
+    }
+
+    fn ports_loading(&self) -> bool {
+        self.worker.is_some() && self.activity == "Cargando detalle de Ports…"
+    }
+
+    fn ports_configuring(&self) -> bool {
+        self.worker.is_some() && self.activity == "Preparando caché detallada de Ports…"
+    }
+
     fn can_navigate_index(&self) -> bool {
-        self.session.is_some() || self.smart_running()
+        self.session.is_some()
+            || self.smart_running()
+            || self.auto_compacting()
+            || self.ports_loading()
+            || self.ports_configuring()
     }
 
     fn new(root: Option<PathBuf>, dir: Option<PathBuf>, w: u32, h: u32) -> Self {
         let dir = worker::cache_dir(dir);
         let mode = load_mode(&dir);
+        let deep_ports = load_deep_ports(&dir);
         let mut app = Self {
             root: root.clone(),
             dir,
@@ -385,6 +422,9 @@ impl App {
             capacity: None,
             browser: Browser::default(),
             mode,
+            deep_ports,
+            pending_ports_open: None,
+            ports_detail_prefix: None,
             scene: Scene::default(),
             modal: None,
             message: String::new(),
@@ -409,7 +449,7 @@ impl App {
             smart_path: None,
         };
         if let Some(root) = root {
-            app.start(Job::Open(root, app.mode == Mode::Full));
+            app.start(Job::Open(root, app.mode == Mode::Full, app.deep_ports));
         } else {
             app.browser.tab = Tab::Units;
             app.message = "Configure una raíz con --scan-root".into();
@@ -425,18 +465,24 @@ impl App {
             return;
         }
         self.activity = match &job {
-            Job::Open(_, true) => "Escaneando…",
-            Job::Open(_, false) => "Cargando o escaneando…",
+            Job::Open(_, true, _) => "Escaneando…",
+            Job::Open(_, false, _) => "Cargando o escaneando…",
             Job::Update(_, true) => "Actualizando índice…",
             Job::Update(_, false) => "Comprobando cambios…",
             Job::SmartRefresh => "Verificando cambios detectables…",
             Job::Delete(_) => "Eliminando…",
             Job::Compact => "Compactando caché…",
+            Job::AutoCompact => "Mantenimiento de caché en segundo plano…",
+            Job::LoadPortsDetails(_, _) => "Cargando detalle de Ports…",
+            Job::ConfigureDeepPorts(_) => "Preparando caché detallada de Ports…",
         };
-        if matches!(job, Job::Open(_, _)) {
+        if matches!(job, Job::Open(..)) {
             self.startup_cache_check = true;
         }
-        self.checkpoint = if matches!(job, Job::Update(..) | Job::Compact | Job::Delete(..)) {
+        self.checkpoint = if matches!(
+            job,
+            Job::Update(..) | Job::Compact | Job::AutoCompact | Job::Delete(..)
+        ) {
             self.session.as_ref().map(|s| {
                 self.browser.checkpoint(
                     &s.index,
@@ -493,6 +539,19 @@ impl App {
         }
         let result = self.worker.as_mut().and_then(Worker::poll);
         if let Some(result) = result {
+            let was_auto_compacting = self.auto_compacting();
+            let operation_failed = result.error.is_some();
+            let detail_index = result.view_index;
+            let pending_detail = self.pending_ports_open.take().filter(|path| {
+                self.index_snapshot()
+                    .and_then(|index| {
+                        let Target::Node(id) = self.browser.focus.as_ref()? else {
+                            return None;
+                        };
+                        Some(index.relative_path(*id))
+                    })
+                    .is_some_and(|focused| focused == *path)
+            });
             let smart_checkpoint = self
                 .smart_running()
                 .then(|| {
@@ -501,12 +560,25 @@ impl App {
                 })
                 .flatten();
             let check_cache = std::mem::take(&mut self.startup_cache_check);
+            if check_cache {
+                let nodes = result.session.as_ref().map_or(0, |s| s.index.nodes().len());
+                let origin = result.session.as_ref().map(|s| s.origin);
+                retrotree::startup_trace::event(
+                    "open_result_received_by_ui",
+                    format_args!("nodes={nodes} origin={origin:?} error={:?}", result.error),
+                );
+            }
             self.worker = None;
             self.session = result.session;
-            self.view_index = self
-                .session
-                .as_ref()
-                .map(|s| std::sync::Arc::clone(&s.index));
+            self.deep_ports = self.session.as_ref().is_some_and(|s| s.deep_ports);
+            self.view_index = detail_index
+                .clone()
+                .filter(|_| pending_detail.is_some())
+                .or_else(|| {
+                    self.session
+                        .as_ref()
+                        .map(|s| std::sync::Arc::clone(&s.index))
+                });
             self.smart_path = None;
             self.roots = result.roots;
             self.capacity = result.capacity;
@@ -521,6 +593,11 @@ impl App {
                 result.error
             }
             .unwrap_or_else(|| "Operación completada".into());
+            if was_auto_compacting && !operation_failed {
+                self.message = "Mantenimiento de caché completado".into();
+            } else if was_auto_compacting && operation_failed {
+                self.message = "Mantenimiento de caché no completado".into();
+            }
             if result.operation_cancelled {
                 self.message = "Cancelada; los elementos ya eliminados son permanentes".into();
             }
@@ -554,6 +631,10 @@ impl App {
                 self.modal = Some(Modal::Info(lines, 0));
             }
             if let Some(s) = &self.session {
+                if s.regenerated_legacy_cache {
+                    self.message = "Caché Alpha 6 incompatible regenerada. El primer escaneo puede tardar varios minutos.".into();
+                }
+                let metric_started = Instant::now();
                 let desired = if self.metric_chosen {
                     self.metrics.metric
                 } else if s.index.nodes()[0].allocated.is_some() && s.index.nodes()[0].complete {
@@ -565,6 +646,12 @@ impl App {
                     self.metrics.select(Metric::Logical, &s.index);
                     self.message = "Métrica física no disponible · usando lógico".into();
                 }
+                if check_cache {
+                    retrotree::startup_trace::event(
+                        "initial_metric_selection_complete",
+                        format_args!("duration_us={}", metric_started.elapsed().as_micros()),
+                    );
+                }
                 self.root = Some(s.scope.logical_root.clone());
                 if let Some(saved) = smart_checkpoint.or_else(|| self.checkpoint.take()) {
                     self.browser.restore(&s.index, saved);
@@ -574,6 +661,14 @@ impl App {
                 self.marked_bytes = self.browser.marked_total(&s.index);
                 self.generation = self.generation.wrapping_add(1);
                 self.map_key = None;
+                self.row = 0;
+            }
+            if let (Some(index), Some(path)) = (detail_index, pending_detail)
+                && let Some(id) = index.find(&path)
+                && self.browser.enter(&index, Target::Node(id))
+            {
+                self.ports_detail_prefix = Some(path);
+                self.view_index = Some(index);
                 self.row = 0;
             }
             self.dirty = true;
@@ -597,6 +692,7 @@ impl App {
         if !self.dirty {
             return;
         }
+        let rebuild_started = Instant::now();
         let f = frame(self.width, self.height);
         let Some(index) = self.index_snapshot() else {
             return;
@@ -734,6 +830,18 @@ impl App {
         self.scene = scene;
         self.dirty = false;
         self.refresh_details();
+        if self.session.is_some() {
+            retrotree::startup_trace::event(
+                "scene_rebuilt",
+                format_args!(
+                    "duration_us={} nodes={} blocks={} tab={:?}",
+                    rebuild_started.elapsed().as_micros(),
+                    index.nodes().len(),
+                    self.scene.blocks.len(),
+                    self.browser.tab
+                ),
+            );
+        }
     }
     fn refresh_details(&mut self) {
         let Some(index) = self.index_snapshot() else {
@@ -828,7 +936,15 @@ impl App {
         self.dirty = true;
     }
     fn open(&mut self) {
-        if self.worker.is_some() && !self.smart_running() {
+        if self.worker.is_some()
+            && !self.smart_running()
+            && !self.auto_compacting()
+            && !self.ports_loading()
+            && !self.ports_configuring()
+        {
+            return;
+        }
+        if self.ports_loading() || self.ports_configuring() {
             return;
         }
         if self.browser.tab == Tab::Units {
@@ -838,7 +954,7 @@ impl App {
                     self.browser.tab = Tab::Map;
                     self.root = Some(root.clone());
                     self.scene = Scene::default();
-                    self.start(Job::Open(root, false));
+                    self.start(Job::Open(root, false, self.deep_ports));
                 } else {
                     self.browser.tab = Tab::Map;
                     self.dirty = true;
@@ -850,6 +966,19 @@ impl App {
         else {
             return;
         };
+        if let Target::Node(id) = &target
+            && index.nodes()[*id as usize].aggregate_generation.is_some()
+        {
+            if self.worker.is_some() {
+                self.notice =
+                    Some("Espere a que termine la comprobación actual para abrir Ports".into());
+                return;
+            }
+            let path = index.relative_path(*id);
+            self.pending_ports_open = Some(path.clone());
+            self.start(Job::LoadPortsDetails(path, self.mode == Mode::Smart));
+            return;
+        }
         if self.browser.enter(&index, target.clone()) {
             self.row = 0;
             self.dirty = true;
@@ -927,6 +1056,16 @@ impl App {
                     }
                     if self.smart_running() {
                         items.push(("Eliminar deshabilitado durante Smart".into(), Command::Info));
+                    } else if self.auto_compacting() {
+                        items.push((
+                            "Eliminación deshabilitada durante el mantenimiento de caché".into(),
+                            Command::Info,
+                        ));
+                    } else if self.ports_loading() || self.ports_configuring() {
+                        items.push((
+                            "Eliminación deshabilitada durante la carga de Ports".into(),
+                            Command::Info,
+                        ));
                     } else if retrotree::storage::supports_safe_deletion() {
                         items.push(("Eliminar este elemento…".into(), Command::DeleteFocused));
                     }
@@ -942,6 +1081,16 @@ impl App {
             if self.smart_running() {
                 items.push((
                     "Eliminación colectiva deshabilitada durante Smart".into(),
+                    Command::Info,
+                ));
+            } else if self.auto_compacting() {
+                items.push((
+                    "Eliminación colectiva deshabilitada durante el mantenimiento de caché".into(),
+                    Command::Info,
+                ));
+            } else if self.ports_loading() || self.ports_configuring() {
+                items.push((
+                    "Eliminación colectiva deshabilitada durante la carga de Ports".into(),
                     Command::Info,
                 ));
             } else if retrotree::storage::supports_safe_deletion() {
@@ -1074,12 +1223,25 @@ impl App {
                 format!("Modo de escaneo: {}", mode_name(self.mode)),
                 Command::ModeMenu,
             ),
+            (
+                format!(
+                    "Escaneo profundo de Ports: {}",
+                    if self.deep_ports {
+                        "Activado"
+                    } else {
+                        "Desactivado"
+                    }
+                ),
+                Command::DeepPorts,
+            ),
             ("Cargar caché".into(), Command::Reload),
             ("Escaneo completo".into(), Command::Rebuild),
             ("Compactar caché".into(), Command::Compact),
             (
                 if self.smart_running() {
                     "Cancelar verificación Smart"
+                } else if self.auto_compacting() {
+                    "Cancelar mantenimiento de caché"
                 } else {
                     "Cancelar operación"
                 }
@@ -1257,10 +1419,36 @@ impl App {
                     self.start(Job::SmartRefresh);
                 }
             }
+            Command::DeepPorts => {
+                if self.worker.is_some() {
+                    self.notice = Some("Espere a que termine la operación actual".into());
+                    return;
+                }
+                if self.ports_detail_prefix.is_some() {
+                    self.notice =
+                        Some("Vuelva al índice de Ports para cambiar esta preferencia".into());
+                    return;
+                }
+                let enabled = !self.deep_ports;
+                if let Err(error) = save_deep_ports(&self.dir, enabled) {
+                    self.notice = Some(format!("No se pudo guardar la preferencia: {error}"));
+                    return;
+                }
+                self.deep_ports = enabled;
+                if self.session.is_some() {
+                    self.start(Job::ConfigureDeepPorts(enabled));
+                } else {
+                    self.message = format!(
+                        "Escaneo profundo de Ports {}",
+                        if enabled { "activado" } else { "desactivado" }
+                    );
+                }
+                self.dirty = true;
+            }
             Command::Rebuild | Command::Reload => {
                 let rebuild = matches!(c, Command::Rebuild);
                 if let Some(root) = self.root.clone() {
-                    self.start(Job::Open(root, rebuild));
+                    self.start(Job::Open(root, rebuild, self.deep_ports));
                 }
             }
             Command::Compact => self.start(Job::Compact),
@@ -1339,7 +1527,14 @@ impl App {
             Action::Y => self.context(),
             Action::A => self.open(),
             Action::B => {
-                if self.smart_running() {
+                if self.ports_loading() {
+                    self.pending_ports_open = None;
+                    if let Some(worker) = &self.worker {
+                        worker.cancel();
+                    }
+                    self.message = "Cancelando carga detallada de Ports".into();
+                } else if self.smart_running() || self.auto_compacting() || self.ports_configuring()
+                {
                     if self.browser.tab == Tab::Units {
                         self.browser.tab = Tab::Map;
                     } else if !self.browser.back() {
@@ -1366,6 +1561,7 @@ impl App {
                             && was_real
                             && self.browser.location.groups.is_empty()
                             && !self.smart_running()
+                            && !self.auto_compacting()
                             && self.can_navigate_index()
                         {
                             self.rebuild_scene();
@@ -1431,6 +1627,7 @@ impl App {
                 }
             }
         }
+        self.release_ports_detail_if_outside();
     }
     fn resize(&mut self, w: u32, h: u32) {
         if self.width != w || self.height != h {
@@ -1448,6 +1645,22 @@ impl App {
 }
 
 impl App {
+    fn release_ports_detail_if_outside(&mut self) {
+        let Some(prefix) = self.ports_detail_prefix.as_ref() else {
+            return;
+        };
+        if self.browser.location.path.starts_with(prefix) {
+            return;
+        }
+        self.ports_detail_prefix = None;
+        if let Some(session) = &self.session {
+            self.view_index = Some(std::sync::Arc::clone(&session.index));
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.map_key = None;
+        self.dirty = true;
+    }
+
     fn refresh_rows(&mut self, f: Frame) {
         let Some(index) = self.index_snapshot() else {
             return;
@@ -2256,10 +2469,22 @@ fn controller_down_action(event: &Event) -> Option<(u32, Action)> {
     Some((*which, button(*pressed)?))
 }
 pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(), String> {
+    retrotree::startup_trace::event("gui_run_enter", format_args!("smoke={smoke}"));
+    let stage_started = Instant::now();
     let sdl = sdl2::init()?;
+    retrotree::startup_trace::event(
+        "sdl_init_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    let stage_started = Instant::now();
     let video = sdl.video()?;
     let controllers = sdl.game_controller()?;
     let joysticks = sdl.joystick()?;
+    retrotree::startup_trace::event(
+        "sdl_subsystems_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    let stage_started = Instant::now();
     let mut raw: Vec<_> = (0..joysticks.num_joysticks()?)
         .filter(|&i| !controllers.is_game_controller(i))
         .filter_map(|i| joysticks.open(i).ok())
@@ -2268,6 +2493,16 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut opened_controllers: Vec<_> = (0..controllers.num_joysticks()?)
         .filter_map(|i| controllers.open(i).ok())
         .collect();
+    retrotree::startup_trace::event(
+        "controller_enumeration_complete",
+        format_args!(
+            "duration_us={} raw={} controllers={}",
+            stage_started.elapsed().as_micros(),
+            raw.len(),
+            opened_controllers.len()
+        ),
+    );
+    let stage_started = Instant::now();
     let mut window_builder = video.window("RetroTree", 640, 480);
     window_builder.position_centered().resizable();
     if std::env::var_os("RETROTREE_FULLSCREEN").as_deref() == Some(std::ffi::OsStr::new("1")) {
@@ -2275,10 +2510,29 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     }
     let window = window_builder.build().map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
+    retrotree::startup_trace::event(
+        "window_canvas_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
     let creator = canvas.texture_creator();
+    let stage_started = Instant::now();
     let mut text = Text::new(&creator)?;
+    retrotree::startup_trace::event(
+        "text_renderer_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    let stage_started = Instant::now();
     let mut events = sdl.event_pump()?;
+    retrotree::startup_trace::event(
+        "event_pump_complete",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
+    let stage_started = Instant::now();
     let mut app = App::new(root, dir, 640, 480);
+    retrotree::startup_trace::event(
+        "initial_worker_started",
+        format_args!("duration_us={}", stage_started.elapsed().as_micros()),
+    );
     let mut exit_chord = ExitChord::default();
     let fps = std::env::var("RETROTREE_FPS")
         .ok()
@@ -2294,6 +2548,10 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut sample = Vec::new();
     let mut periods = Vec::<f64>::new();
     let mut last_frame: Option<Instant> = None;
+    let mut first_frame_presented = false;
+    let mut first_treemap_draw_complete = false;
+    let mut first_treemap_presented = false;
+    let mut last_compaction_check_bytes = None;
     let mut captures = Vec::new();
     let capture_dir = std::env::var_os("RETROTREE_CAPTURE_DIR").map(PathBuf::from);
     // The visual smoke covers the two primary console layouts.
@@ -2533,6 +2791,17 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
         let start = Instant::now();
         if redraw {
             app.draw(&mut canvas, &mut text)?;
+            if !first_treemap_draw_complete
+                && app.session.is_some()
+                && app.browser.tab == Tab::Map
+                && !app.scene.blocks.is_empty()
+            {
+                first_treemap_draw_complete = true;
+                retrotree::startup_trace::event(
+                    "first_treemap_draw_complete",
+                    format_args!("duration_us={}", start.elapsed().as_micros()),
+                );
+            }
             redraw = false;
             if smoke && smoke_step > 0 {
                 if let Some(prev) = last_frame.replace(start) {
@@ -2603,6 +2872,45 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                 }
             } else {
                 canvas.present();
+                if !first_frame_presented {
+                    first_frame_presented = true;
+                    retrotree::startup_trace::event("first_window_frame_present_call_complete", "");
+                }
+                if !first_treemap_presented
+                    && app.session.is_some()
+                    && app.browser.tab == Tab::Map
+                    && !app.scene.blocks.is_empty()
+                {
+                    first_treemap_presented = true;
+                    retrotree::startup_trace::event(
+                        "first_treemap_present_call_complete",
+                        format_args!("blocks={}", app.scene.blocks.len()),
+                    );
+                }
+            }
+        }
+        if first_treemap_presented
+            && app.worker.is_none()
+            && let Some(session) = &app.session
+            && last_compaction_check_bytes != Some(session.disk_bytes)
+        {
+            last_compaction_check_bytes = Some(session.disk_bytes);
+            let diagnostics = session.cache_diagnostics();
+            let decision = session.automatic_compaction_decision();
+            retrotree::startup_trace::event(
+                "automatic_cache_compaction_policy_checked",
+                format_args!(
+                    "decision={} base_bytes={} journal_bytes={} records={} replay_ms={} last_compaction={:?}",
+                    decision.label(),
+                    diagnostics.base_bytes,
+                    diagnostics.journal_bytes,
+                    diagnostics.records,
+                    diagnostics.replay_ms,
+                    diagnostics.last_compaction
+                ),
+            );
+            if decision == retrotree::filesystem::cache::CacheCompactionDecision::Ready {
+                app.start(Job::AutoCompact);
             }
         }
         if smoke && app.worker.is_none() && app.session.is_none() {

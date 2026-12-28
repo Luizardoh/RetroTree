@@ -26,6 +26,8 @@ pub struct Node {
     pub(crate) identity: Option<FileIdentity>,
     pub(crate) own_complete: bool,
     pub verified_at: Option<u64>,
+    /// Present only when detailed Ports descendants are stored separately.
+    pub aggregate_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +126,7 @@ impl Index {
                 identity: None,
                 own_complete: true,
                 verified_at: None,
+                aggregate_generation: None,
             }],
             free: Vec::new(),
             has_links: false,
@@ -243,6 +246,7 @@ impl Index {
             own_complete: !matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
                 && (entry.kind != EntryKind::File || entry.logical.is_some()),
             verified_at: None,
+            aggregate_generation: None,
         });
         self.nodes[parent as usize].first_child = id;
         id

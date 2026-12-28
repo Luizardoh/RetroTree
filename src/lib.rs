@@ -1,6 +1,7 @@
 pub mod filesystem;
 #[path = "gui/render.rs"]
 pub mod graphics;
+pub mod startup_trace;
 pub mod storage;
 
 /// Convert a signed SDL axis value into a digital direction with a dead zone.

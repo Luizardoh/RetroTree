@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const MAX_NODES: usize = 2_000_000;
 pub const MAX_FRAME: usize = 256 * 1024 * 1024;
 const MAX_NAME: usize = 65536;
-pub const MAGIC: &[u8; 8] = b"RTCACHE3";
+pub const MAGIC: &[u8; 8] = b"RTCACHE4";
 pub const VERSION: u32 = 2;
 
 fn invalid() -> io::Error {
@@ -254,6 +254,11 @@ pub fn put_tree(
         )?;
         out.push(u8::from(n.own_complete));
         opt(out, n.verified_at);
+        opt(out, n.aggregate_generation);
+        if n.aggregate_generation.is_some() {
+            u64out(out, n.logical);
+            opt(out, n.allocated);
+        }
         let mut c = n.first_child;
         while c != NONE {
             queue.push((c, pos as u32));
@@ -291,6 +296,15 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) -> 
             _ => return Err(invalid()),
         };
         let verified = d.opt()?;
+        let aggregate_generation = d.opt()?;
+        if aggregate_generation.is_some() && entry.kind != EntryKind::Directory {
+            return Err(invalid());
+        }
+        let aggregate_sizes = if aggregate_generation.is_some() {
+            Some((d.u64()?, d.opt()?))
+        } else {
+            None
+        };
         if own
             && (matches!(entry.kind, EntryKind::Unknown | EntryKind::Boundary)
                 || (entry.kind == EntryKind::File && entry.logical.is_none()))
@@ -305,6 +319,11 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) -> 
             index.nodes[0].own_complete = own;
             index.nodes[0].complete = own;
             index.nodes[0].verified_at = verified;
+            index.nodes[0].aggregate_generation = aggregate_generation;
+            if let Some((logical, allocated)) = aggregate_sizes {
+                index.nodes[0].logical = logical;
+                index.nodes[0].allocated = allocated;
+            }
             depths.push(0);
         } else {
             if parent as usize >= i || index.nodes()[parent as usize].kind != EntryKind::Directory {
@@ -325,6 +344,11 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) -> 
             index.nodes[id as usize].own_complete = own;
             index.nodes[id as usize].complete = own;
             index.nodes[id as usize].verified_at = verified;
+            index.nodes[id as usize].aggregate_generation = aggregate_generation;
+            if let Some((logical, allocated)) = aggregate_sizes {
+                index.nodes[id as usize].logical = logical;
+                index.nodes[id as usize].allocated = allocated;
+            }
         }
     }
     // Sort IDs, borrowing the stored names, to check uniqueness without copying them.

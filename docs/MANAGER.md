@@ -1,10 +1,10 @@
 # RetroTree Manager
 
-## Versiones independientes y paquete alpha.6
+## Versiones independientes y paquete Alpha 6.5
 
-RetroTree analizador se incrementa a `0.1.0-alpha.6`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
+RetroTree analizador tiene como candidata `0.1.0-alpha.6.5`; RetroTree Manager permanece en `0.1.0-alpha.1`. `scripts/package-manager.py` lee ambos manifiestos con Cargo Metadata. El nombre, manifiesto y checksum del tarball usan la versión del analizador. Los ZIP del Manager usan la versión propia del Manager. El ZIP offline contiene el tarball del analizador generado en la misma ejecución, y Manager compara versiones con SemVer estándar. La actualización no requiere desinstalación previa. La caché y preferencias siguen fuera de las rutas de reemplazo del analizador.
 
-El workflow Experimental ROCKNIX ARM64 comprobará estas dos versiones, verificará el checksum de `retrotree-v0.1.0-alpha.6-rocknix-arm64.tar.gz` y confirmará que el ZIP offline del Manager contiene el tarball y el checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
+El workflow Experimental ROCKNIX ARM64 comprobará estas dos versiones, verificará el checksum de `retrotree-v0.1.0-alpha.6.5-rocknix-arm64.tar.gz` y confirmará que el ZIP offline del Manager contiene el tarball y el checksum. La compilación y generación ARM64 deben completarse en el runner nativo antes de considerar disponibles esos artefactos.
 
 ## Validación física offline alpha.1 → alpha.2
 

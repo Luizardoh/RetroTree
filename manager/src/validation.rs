@@ -107,11 +107,11 @@ mod tests {
         assert!(is_newer("bad", "1.0.0").is_err());
     }
     #[test]
-    fn installed_alpha_two_recognizes_analyzer_alpha_six_as_update() {
-        assert!(is_newer("0.1.0-alpha.6", "0.1.0-alpha.2").unwrap());
-        assert!(!is_newer("0.1.0-alpha.2", "0.1.0-alpha.6").unwrap());
+    fn installed_alpha_two_recognizes_analyzer_alpha_six_point_five_as_update() {
+        assert!(is_newer("0.1.0-alpha.6.5", "0.1.0-alpha.2").unwrap());
+        assert!(!is_newer("0.1.0-alpha.2", "0.1.0-alpha.6.5").unwrap());
         assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.1");
-        assert_eq!(retrotree::VERSION, "0.1.0-alpha.6");
+        assert_eq!(retrotree::VERSION, "0.1.0-alpha.6.5");
     }
     #[test]
     fn digest_and_bounds() {

@@ -6,8 +6,25 @@ Alpha builds are experimental and do not constitute the first official public Be
 
 ## [Unreleased]
 
+### Added
+- Compact large, expensive cache journals in a background worker after the first map is presented, with threshold-based scheduling and startup diagnostics.
+
 ### Fixed
+- Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
+
+## [0.1.0-alpha.6.5] - Candidate, not published
+
+### Added
+- Add adaptive in-process cache compaction after the first map and after persisted session updates. Scheduling requires a valid persistent session, at least 512 journal records, a journal of at least 4 MiB, and a journal at least as large as its base. Smart reconciliation and other worker operations retain priority.
+- Aggregate immediate Ports installations in the primary index and load their detailed index asynchronously on demand. Deep Ports persistence remains opt-in and uses independently checksummed atomic segment files.
+
+### Changed
+- Introduce RTCACHE4 and regenerate RTCACHE3 caches on first open. User preferences remain separate. The first regeneration may take several minutes and does not modify ROM files.
+
+### Fixed
+- Preserve aggregate logical and physical sizes across cache reloads, invalidate aggregate generations when observed installation metadata changes, and force a real subtree refresh for Smart detail openings so nested changes cannot be accepted from the secondary cache alone.
+- Keep valid primary cache data until an atomic replacement succeeds and remove obsolete owned Ports segments only after a completed base-cache write.
 
 ## [0.1.0-alpha.6] - 2026-12-25
 

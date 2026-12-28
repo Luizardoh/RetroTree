@@ -1,5 +1,20 @@
 # RetroTree — progreso y registro de decisiones
 
+### 27 de diciembre de 2026 — Alpha 6.5, consolidación A y avance B
+
+- Se analizó una copia temporal de `rt-2a2c1f51f5806129.rtc` usando el parser existente. El archivo original quedó fuera del repositorio y su checksum no cambió. La base ocupa 4.237.926 bytes y el journal 19.234.392 bytes, con 8.675 registros. El journal equivale al 81,9 % del archivo y a 4,54 veces la base.
+- En la ejecución Windows de referencia, `cache::open` tardó 3.972 ms. La compactación tardó 659 ms y produjo una caché de 7.087.773 bytes. La reapertura de la copia compactada tardó 551 ms. Los nodos activos alcanzaron 76.143 de 77.408 slots. El digest semántico coincidió antes y después. Otras ejecuciones diagnósticas atribuyeron aproximadamente 3,47–3,91 s al replay del journal y 350–710 ms a la base.
+- El ensayo reveló una inconsistencia reproducible de completitud al invalidar una carpeta modificada. `apply_small_delta` y `refresh_listing` ahora invalidan el estado agregado además de `own_complete`. Pruebas temporales cubren ambas rutas y preservación de una rama incompleta al compactar y reabrir.
+- El usuario informó en XF40H una compactación con `VmHWM` de 65.220 a 70.512 KiB, `VmRSS` de 65.220 a 65.336 KiB, `VmSwap` cero y dos threads. La duración percibida fue ≤aprox. 100 ms, sin medición instrumentada. Incremento máximo informado 5,17 MiB y residual aproximado 0,11 MiB. No se presenta como resultado de Alpha 6.5.
+- Fase A: la política automática requiere persistencia válida, 512 registros, journal ≥4 MiB y journal ≥ base. No exige un replay mínimo. El chequeo ocurre después del primer mapa y vuelve a evaluarse tras cambios persistidos. El worker único serializa mantenimiento y mutaciones. Las operaciones de lectura quedan disponibles mediante el snapshot. No hay compactación obligatoria al cerrar.
+- Se corrigió la métrica de registros consolidados en diagnóstico, para registrar los registros previos a compactar. Los logs opcionales incluyen motivo, tamaños, duración, nodos y resultado.
+- Fase B implementa agregados por instalación de Ports en el índice principal, segmentos secundarios opt-in, carga de detalles en worker y una vista compuesta temporal. Una apertura Smart recorre la instalación concreta para verificar cambios profundos que no aparecen en el sello de su directorio superior. Los agregados persisten tamaños/generación en RTCACHE4. La caché RTCACHE3 se regenera en la primera apertura de Alpha 6.5. La limpieza de segmentos viejos sigue al guardado exitoso de la base.
+- Se añadieron fixtures de apertura con y sin profundidad, round-trip del segmento y tamaños agregados, detección Smart de un archivo cambiado dentro de una rama anidada y una sesión temporal con 128 actualizaciones persistidas antes de compactar y reabrir.
+- Validación Windows offline/locked final: `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace --all-targets` (134 pruebas), `cargo build --offline --locked --workspace` y `cargo build --offline --locked --workspace --release` pasaron.
+- El fixture prolongado ejecuta 128 actualizaciones persistentes, confirma 128 registros, compacta, reabre y compara la cantidad de nodos. La regresión de caché antigua comprueba la regeneración RTCACHE3 a RTCACHE4 y que los bytes del fixture ROM permanecen iguales.
+- La validación Linux ARM64 y la prueba física Alpha 6.5 siguen pendientes. No hay una compilación ARM64 local disponible en Windows y no se ha enviado código para obtener un artefacto del workflow.
+- Candidata del analizador `0.1.0-alpha.6.5`; Manager continúa `0.1.0-alpha.1`. Se actualizaron el contrato de versión del Manager, el workflow y las referencias vigentes. Los registros históricos mantienen las versiones realmente probadas. Sin commit, push, tag ni release. Se preservan los cambios anteriores de `BUGS.md` y benchmarks.
+
 Fecha de inicialización documental: 20-12-2026.
 ### Cierre funcional de Alpha 5 en XF40H
 

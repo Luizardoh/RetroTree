@@ -599,13 +599,71 @@ Auditar la implementación antes de confirmar la causa o elegir una solución ar
 - Evitar duplicaciones innecesarias de componentes y consumo adicional significativo de memoria.
 
 
+### RT-015 — Ambigüedad del directorio objetivo en la acción «Reescanear directorio»
+
+- **Componente** Analizador / Interfaz / Reescaneo contextual
+- **Tipo** Defecto de usabilidad
+- **Prioridad** Baja
+- **Estado** Pendiente
+- **Detectado en** 0.1.0-alpha.6
+- **Versión de resolución** Pendiente
+- **Beta 1** No bloqueante
+
+#### Comportamiento observado
+
+Durante la validación física de RT-009 en XF40H, se creó un subdirectorio mediante SSH con RetroTree en modo Manual. Al ejecutar «Reescanear directorio» desde Lista, el nuevo subdirectorio no apareció en el índice.
+
+Al regresar al directorio padre, enfocar la carpeta que contenía el nuevo subdirectorio y ejecutar de nuevo la acción, el contenido se actualizó correctamente.
+
+La acción parece operar sobre la carpeta enfocada. La interfaz comunica de forma insuficiente la diferencia entre esa carpeta y el directorio que se está navegando, lo que puede interpretarse como un fallo del motor de indexación.
+
+#### Propuesta de resolución
+
+Evaluar dos acciones explícitas.
+
+- **Reescanear directorio actual** reescanea el directorio en el que se está navegando, independientemente del elemento enfocado.
+- **Reescanear directorio enfocado** reescanea el directorio real que tiene el foco.
+
+Auditar el destino efectivo de la acción antes de confirmar la causa. Queda pendiente precisar las condiciones de disponibilidad de la segunda acción.
+
+#### Diagnóstico por lectura de código — 27 de diciembre de 2026
+
+En Mapa y Lista, Y construye el mismo menú contextual. «Reescanear directorio» aparece solo para un nodo real de tipo directorio y envía `Command::Verify(true)`. El comando usa la ruta relativa del nodo enfocado, que puede estar a varios niveles de profundidad en Mapa. Para un archivo real, el manejador calcula el padre, aunque el menú no ofrece la acción para archivos. Sin un nodo real enfocado, el manejador usa la ubicación actual; el menú tampoco ofrece esta acción para agrupaciones virtuales.
+
+El worker recibe `Job::Update(ruta, true)` y la sesión recorre la rama de esa ruta. El comportamiento observado concuerda con ese alcance y con UI_SPEC.md. La etiqueta omite que el objetivo es el foco. No se identificó otro fallo funcional en este recorrido mediante la revisión estática. RT-009 trata la reconciliación posterior a eliminaciones y es independiente.
+
+Se recomienda agrupar RT-015 con navegación y contexto en Alpha 7. Una Alpha 6.5 solo se justificaría si se decide adelantar una corrección pequeña de claridad. Renombrar la acción tiene bajo riesgo, pero mantiene la limitación para reescanear la ubicación actual. Añadir una acción explícita para la ubicación actual amplía las opciones y requiere revisar el menú y su comportamiento en grupos virtuales. Validar en Mapa y Lista con foco en carpeta, archivo y grupo, desde la raíz y subdirectorios, incluyendo contenido añadido externamente en modo Manual. Comprobar que solo se actualiza la rama indicada y que el foco se conserva al terminar o cancelar. No se ha implementado ni validado físicamente una solución.
+
+
+### RT-016 — Recorridos profundos inesperados al iniciar en Smart
+
+- **Componente** Analizador / Arranque / Smart / Verificación de caché
+- **Tipo** Comportamiento en investigación
+- **Prioridad** Media, provisional
+- **Estado** En investigación
+- **Detectado en** 0.1.0-alpha.6
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX
+- **Versión objetivo** Sin asignar
+
+#### Evidencia física
+
+Durante el arranque en modo Smart se observó un recorrido de aproximadamente 58 000 elementos, con rutas profundas dentro de `ports`. Durante el recorrido aparecieron bezels y las operaciones de eliminación quedaron temporalmente deshabilitadas.
+
+El comportamiento se reprodujo tras crear un único archivo vacío. Queda por determinar por qué ese cambio desencadena un recorrido de tal alcance y qué ramas se consideran incompletas.
+
+#### Diagnóstico preliminar
+
+La hipótesis inicial apunta al mecanismo de recuperación de ramas incompletas de Smart. Falta contrastarla con el estado del índice y los motivos de recorrido registrados durante el arranque. La evidencia disponible todavía no confirma un defecto, corrupción de caché ni una regresión de Alpha 6.
+
+Esta incidencia es independiente de RT-015, que trata la ambigüedad del directorio objetivo del reescaneo contextual. La versión objetivo de RT-016 queda sin asignar hasta finalizar las pruebas diagnósticas.
+
 ### RT-017 — Ports-aware Smart scanning
 
 - **Componente** Analizador / Smart / Verificación de caché
 - **Tipo** Propuesta de mejora funcional
-- **Estado** En evaluación
+- **Estado** Implementación local en Alpha 6.5; validación Linux ARM64 y física pendiente
 - **Prioridad** Sin asignar
-- **Versión objetivo** Sin asignar
+- **Versión objetivo** `0.1.0-alpha.6.5`
 
 #### Contexto y evidencia
 
@@ -666,7 +724,7 @@ El objetivo es que habilitar el escaneo profundo de Ports no aumente significati
 
 La advertencia de «Deep scan in Ports» deberá indicar el posible mayor consumo de RAM, almacenamiento y tiempo de procesamiento en segundo plano. No se establecerá una penalización fija de inicialización sin mediciones.
 
-Esta ampliación permanece en evaluación. No asigna versión objetivo ni modifica el formato RTCACHE3 o la planificación de estabilización.
+Alpha 6.5 implementa agregados por instalación en el índice principal y segmentos detallados secundarios opt-in. La entrada a una instalación desde Smart fuerza un escaneo de esa instalación, ya que el sello de la raíz inmediata no demuestra que los descendientes profundos sigan iguales. La caché cambia deliberadamente de RTCACHE3 a RTCACHE4 y la primera apertura regenera el índice completo, con preferencias separadas. Los detalles de diseño y validación están en `docs/CACHE_STARTUP_DIAGNOSTIC.md`. La prueba física, el consumo de RAM en el caso real y la validación ARM64 siguen pendientes. La incidencia RT-016 sobre los recorridos profundos iniciales no se da por resuelta ni se atribuye una causa raíz nueva sin las trazas de hardware.
 
 ## Historial de incidencias resueltas
 

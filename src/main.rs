@@ -15,15 +15,18 @@ const REFERENCE_WIDTH: u32 = 640;
 const REFERENCE_HEIGHT: u32 = 360;
 
 fn main() -> Result<(), String> {
+    retrotree::startup_trace::event("process_start", "");
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("retrotree {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let (scan_root, cache_dir, smoke_test, cache_smoke_test) = scan_diagnostic::parse_args()?;
+    retrotree::startup_trace::event("arguments_parsed", "");
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let scan_root = scan_root.or_else(|| Some(std::path::PathBuf::from("/roms")));
     if !smoke_test && !cache_smoke_test {
         let ui_smoke = std::env::args_os().any(|a| a == "--ui-smoke");
+        retrotree::startup_trace::event("enter_gui", format_args!("ui_smoke={ui_smoke}"));
         return gui::run(scan_root, cache_dir, ui_smoke);
     }
     let sdl = sdl2::init()?;

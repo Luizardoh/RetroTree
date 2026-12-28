@@ -13,6 +13,54 @@ pub struct Changes {
 }
 
 impl Index {
+    pub(crate) fn compact_storage(&mut self) {
+        if self.free.is_empty() {
+            return;
+        }
+        let active = self.active_len();
+        let mut compacted = Index::new(self.nodes[0].name.clone());
+        compacted.nodes.reserve(active.saturating_sub(1));
+        compacted.nodes[0] = self.nodes[0].clone();
+        compacted.nodes[0].parent = NONE;
+        compacted.nodes[0].first_child = NONE;
+        compacted.nodes[0].next_sibling = NONE;
+        let mut pending = vec![(0, 0)];
+        while let Some((old_parent, new_parent)) = pending.pop() {
+            let mut children = Vec::new();
+            let mut child = self.nodes[old_parent as usize].first_child;
+            while child != NONE {
+                children.push(child);
+                child = self.nodes[child as usize].next_sibling;
+            }
+            for old_child in children.into_iter().rev() {
+                let new_child =
+                    compacted.insert_node(new_parent, self.nodes[old_child as usize].clone());
+                pending.push((old_child, new_child));
+            }
+        }
+        debug_assert_eq!(compacted.nodes.len(), active);
+        *self = compacted;
+    }
+
+    pub(crate) fn aggregate_directory(&mut self, path: &Path, generation: u64) -> io::Result<()> {
+        let id = self
+            .find(path)
+            .ok_or_else(|| io::Error::other("unknown aggregate directory"))?;
+        if self.nodes[id as usize].kind != EntryKind::Directory {
+            return Err(io::Error::other("aggregate target is not a directory"));
+        }
+        let mut child = self.nodes[id as usize].first_child;
+        self.nodes[id as usize].first_child = NONE;
+        while child != NONE {
+            let next = self.nodes[child as usize].next_sibling;
+            self.remove_subtree(child);
+            child = next;
+        }
+        self.nodes[id as usize].aggregate_generation = Some(generation);
+        self.recompute_ancestors(self.nodes[id as usize].parent);
+        Ok(())
+    }
+
     /// Replay small journal deltas without cloning every sibling name.
     pub(crate) fn apply_small_delta(
         &mut self,
@@ -85,6 +133,11 @@ impl Index {
                     && (n.modified_ns != e.modified_ns || n.identity != e.identity)
                 {
                     n.own_complete = false;
+                    n.complete = false;
+                    if n.aggregate_generation.take().is_some() {
+                        n.logical = 0;
+                        n.allocated = Some(0);
+                    }
                 }
                 n.modified_ns = e.modified_ns;
                 n.identity = e.identity;
@@ -118,6 +171,7 @@ impl Index {
                     complete: e.kind != EntryKind::Directory,
                     own_complete: e.kind != EntryKind::Directory,
                     verified_at: None,
+                    aggregate_generation: None,
                     link_identity,
                     identity: e.identity,
                 };
@@ -333,6 +387,11 @@ impl Index {
                 }
                 if changed && e.kind == EntryKind::Directory {
                     n.own_complete = false;
+                    n.complete = false;
+                    if n.aggregate_generation.take().is_some() {
+                        n.logical = 0;
+                        n.allocated = Some(0);
+                    }
                 }
                 if e.kind == EntryKind::File {
                     n.logical = e.logical.unwrap_or(0);
@@ -372,6 +431,7 @@ impl Index {
                     complete: e.kind != EntryKind::Directory,
                     own_complete: e.kind != EntryKind::Directory,
                     verified_at: None,
+                    aggregate_generation: None,
                     link_identity: if e.links.is_some_and(|v| v > 1) {
                         e.identity
                     } else {
@@ -428,7 +488,11 @@ impl Index {
             self.remove_subtree(child);
             child = next;
         }
+        self.nodes[id as usize].logical = branch.nodes[0].logical;
+        self.nodes[id as usize].allocated = branch.nodes[0].allocated;
+        self.nodes[id as usize].complete = branch.nodes[0].complete;
         self.nodes[id as usize].own_complete = branch.nodes[0].own_complete;
+        self.nodes[id as usize].aggregate_generation = branch.nodes[0].aggregate_generation;
         self.nodes[id as usize].verified_at = Some(at);
         let mut pending = vec![(0, id)];
         while let Some((old, new)) = pending.pop() {
@@ -512,7 +576,7 @@ impl Index {
             let id = order[pos];
             let n = &mut self.nodes[id as usize];
             n.complete = n.own_complete;
-            if n.kind == EntryKind::Directory {
+            if n.kind == EntryKind::Directory && n.aggregate_generation.is_none() {
                 n.logical = 0;
                 n.allocated = Some(0);
             }
@@ -552,7 +616,12 @@ impl Index {
         }
         while id != NONE {
             let n = &self.nodes[id as usize];
-            let (mut logical, mut allocated, mut complete) = (0u64, Some(0u64), n.own_complete);
+            let (mut logical, mut allocated) = if n.aggregate_generation.is_some() {
+                (n.logical, n.allocated)
+            } else {
+                (0, Some(0))
+            };
+            let mut complete = n.own_complete;
             let mut child = n.first_child;
             while child != NONE {
                 let c = &self.nodes[child as usize];
@@ -655,5 +724,50 @@ mod tests {
                 .is_err()
         );
         assert_eq!(index.nodes[0].logical, 14);
+    }
+
+    fn directory(name: &str, modified_ns: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            kind: EntryKind::Directory,
+            logical: None,
+            allocated: None,
+            identity: Some(FileIdentity {
+                volume: 1,
+                file: modified_ns,
+            }),
+            links: None,
+            modified_ns: Some(modified_ns),
+        }
+    }
+
+    #[test]
+    fn changed_child_directory_invalidates_aggregate_completion() {
+        let root = Path::new("");
+        let mut index = Index::new("root".into());
+        index
+            .refresh_listing(root, &[directory("child", 1)], 1, 10)
+            .unwrap();
+        let child = index.find(Path::new("child")).unwrap();
+        index.nodes[child as usize].own_complete = true;
+        index.nodes[child as usize].complete = true;
+        index.nodes[0].complete = true;
+
+        index
+            .apply_small_delta(root, &[], &[directory("child", 2)], 2)
+            .unwrap();
+        assert!(!index.nodes[child as usize].own_complete);
+        assert!(!index.nodes[child as usize].complete);
+        assert!(!index.nodes[0].complete);
+
+        index.nodes[child as usize].own_complete = true;
+        index.nodes[child as usize].complete = true;
+        index.nodes[0].complete = true;
+        index
+            .refresh_listing(root, &[directory("child", 3)], 3, 10)
+            .unwrap();
+        assert!(!index.nodes[child as usize].own_complete);
+        assert!(!index.nodes[child as usize].complete);
+        assert!(!index.nodes[0].complete);
     }
 }

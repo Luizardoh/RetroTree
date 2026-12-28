@@ -36,12 +36,20 @@ fn reload_after_reconciliation_error(
     session: &mut Option<Session>,
     root: &std::path::Path,
     cache_dir: &std::path::Path,
+    deep_ports: bool,
     stale_path: &std::path::Path,
     progress: &Mutex<ScanProgress>,
 ) -> Result<(), String> {
     *session = Some(
-        cache::open(root, cache_dir, false, &AtomicBool::new(false), progress)
-            .map_err(|error| format!("No se pudo recargar la caché: {error}"))?,
+        cache::open_with_options(
+            root,
+            cache_dir,
+            false,
+            deep_ports,
+            &AtomicBool::new(false),
+            progress,
+        )
+        .map_err(|error| format!("No se pudo recargar la caché: {error}"))?,
     );
     session
         .as_mut()
@@ -56,11 +64,14 @@ fn reload_after_reconciliation_error(
 }
 
 pub enum Job {
-    Open(PathBuf, bool),
+    Open(PathBuf, bool, bool),
     Update(PathBuf, bool),
     SmartRefresh,
     Delete(Vec<DeleteTarget>),
     Compact,
+    AutoCompact,
+    LoadPortsDetails(PathBuf, bool),
+    ConfigureDeepPorts(bool),
 }
 pub struct ResultData {
     pub session: Option<Session>,
@@ -71,6 +82,7 @@ pub struct ResultData {
     pub operation_errors: Vec<String>,
     pub operation_cancelled: bool,
     pub smart_stats: Option<retrotree::filesystem::cache::SmartRefreshStats>,
+    pub view_index: Option<Arc<retrotree::filesystem::index::Index>>,
 }
 pub struct IndexSnapshot {
     pub index: Arc<retrotree::filesystem::index::Index>,
@@ -125,6 +137,31 @@ impl Worker {
         let (tx, rx) = mpsc::channel();
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
         let join = thread::spawn(move || {
+            let worker_started = std::time::Instant::now();
+            let job_name = match &job {
+                Job::Open(_, rebuild, _) => {
+                    if *rebuild {
+                        "open_rebuild"
+                    } else {
+                        "open"
+                    }
+                }
+                Job::Update(_, recursive) => {
+                    if *recursive {
+                        "update_recursive"
+                    } else {
+                        "update_surface"
+                    }
+                }
+                Job::SmartRefresh => "smart_refresh",
+                Job::Delete(_) => "delete",
+                Job::Compact => "compact",
+                Job::AutoCompact => "auto_compact",
+                Job::LoadPortsDetails(_, _) => "load_ports_details",
+                Job::ConfigureDeepPorts(true) => "enable_deep_ports",
+                Job::ConfigureDeepPorts(false) => "disable_deep_ports",
+            };
+            retrotree::startup_trace::event("worker_job_started", format_args!("job={job_name}"));
             if !start_delay.is_zero() {
                 thread::sleep(start_delay);
             }
@@ -132,18 +169,44 @@ impl Worker {
                 .as_ref()
                 .filter(|s| s.is_persistent())
                 .map(|s| s.scope.logical_root.clone());
+            let deep_ports = session.as_ref().is_some_and(|s| s.deep_ports);
             let mut operation_errors = Vec::new();
             let mut operation_cancelled = false;
             let mut smart_stats = None;
+            let mut view_index = None;
             let result = (|| -> std::io::Result<()> {
                 match job {
-                    Job::Open(root, rebuild) => {
+                    Job::Open(root, rebuild, deep_ports) => {
                         drop(session.take());
+                        let stage_started = std::time::Instant::now();
                         roots = retrotree::storage::available_roots(&root);
+                        retrotree::startup_trace::event(
+                            "root_discovery_complete",
+                            format_args!(
+                                "duration_us={} roots={}",
+                                stage_started.elapsed().as_micros(),
+                                roots.len()
+                            ),
+                        );
                         if dir.as_os_str().is_empty() {
                             return Err(std::io::Error::other("caché sin configurar"));
                         }
-                        session = Some(cache::open(&root, &dir, rebuild, &c, &p)?);
+                        let stage_started = std::time::Instant::now();
+                        session = Some(cache::open_with_options(
+                            &root, &dir, rebuild, deep_ports, &c, &p,
+                        )?);
+                        let loaded = session.as_ref().expect("cache open just succeeded");
+                        retrotree::startup_trace::event(
+                            "cache_open_complete",
+                            format_args!(
+                                "duration_us={} origin={:?} nodes={} bytes={} load_ms={}",
+                                stage_started.elapsed().as_micros(),
+                                loaded.origin,
+                                loaded.index.nodes().len(),
+                                loaded.disk_bytes,
+                                loaded.load_ms
+                            ),
+                        );
                     }
                     Job::Update(path, recursive) => {
                         session
@@ -152,6 +215,7 @@ impl Worker {
                             .update(&path, recursive, &c, &p)?;
                     }
                     Job::SmartRefresh => {
+                        retrotree::startup_trace::event("smart_worker_started", "");
                         let mut last_publish = std::time::Instant::now();
                         let mut publish = |index, path, _reason| {
                             if last_publish.elapsed() < std::time::Duration::from_millis(100) {
@@ -165,6 +229,10 @@ impl Worker {
                                 .as_mut()
                                 .ok_or_else(|| std::io::Error::other("sin índice"))?
                                 .smart_refresh_with_snapshot(&c, &p, &mut publish)?,
+                        );
+                        retrotree::startup_trace::event(
+                            "smart_worker_finished",
+                            format_args!("stats={:?}", smart_stats),
                         );
                     }
                     Job::Delete(targets) => {
@@ -228,6 +296,7 @@ impl Worker {
                                         &mut session,
                                         &root,
                                         &dir,
+                                        deep_ports,
                                         &parent,
                                         &p,
                                     )
@@ -259,6 +328,7 @@ impl Worker {
                                         &mut session,
                                         &root,
                                         &dir,
+                                        deep_ports,
                                         &directory,
                                         &p,
                                     )
@@ -272,6 +342,76 @@ impl Worker {
                         .as_mut()
                         .ok_or_else(|| std::io::Error::other("sin índice"))?
                         .compact(&c)?,
+                    Job::AutoCompact => {
+                        let active = session
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("sin índice"))?;
+                        let diagnostics = active.cache_diagnostics();
+                        let started = std::time::Instant::now();
+                        let previous_bytes = active.disk_bytes;
+                        let previous_nodes = active.index.subtree_entries(0);
+                        let previous_records = diagnostics.records;
+                        retrotree::startup_trace::event(
+                            "automatic_cache_compaction_started",
+                            format_args!(
+                                "reason={} base_bytes={} journal_bytes={} records={} replay_ms={} nodes={}",
+                                active.automatic_compaction_decision().label(),
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records,
+                                diagnostics.replay_ms,
+                                previous_nodes
+                            ),
+                        );
+                        if let Err(error) = active.compact(&c) {
+                            retrotree::startup_trace::event(
+                                "automatic_cache_compaction_finished",
+                                format_args!(
+                                    "result=failed duration_ms={} previous_bytes={} nodes={} consolidated_records={} reason={error}",
+                                    started.elapsed().as_millis(),
+                                    previous_bytes,
+                                    previous_nodes,
+                                    previous_records
+                                ),
+                            );
+                            return Err(error);
+                        }
+                        let diagnostics = active.cache_diagnostics();
+                        retrotree::startup_trace::event(
+                            "automatic_cache_compaction_finished",
+                            format_args!(
+                                "result=complete duration_ms={} previous_bytes={} current_bytes={} nodes={} consolidated_records={} last_compaction={:?}",
+                                started.elapsed().as_millis(),
+                                previous_bytes,
+                                active.disk_bytes,
+                                active.index.subtree_entries(0),
+                                previous_records,
+                                diagnostics.last_compaction
+                            ),
+                        );
+                        retrotree::startup_trace::event(
+                            "cache_compaction_final_stats",
+                            format_args!(
+                                "base_bytes={} journal_bytes={} records={}",
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records
+                            ),
+                        );
+                    }
+                    Job::LoadPortsDetails(path, verify_surface) => {
+                        let active = session
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("sin índice"))?;
+                        view_index =
+                            Some(active.ports_detail_view(&path, verify_surface, &c, &p)?);
+                    }
+                    Job::ConfigureDeepPorts(enabled) => {
+                        session
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("sin índice"))?
+                            .configure_deep_ports(enabled, &c, &p)?;
+                    }
                 }
                 Ok(())
             })();
@@ -280,13 +420,40 @@ impl Worker {
                 // An update can fail after changing RAM. Reload the last valid persisted state.
                 drop(session.take());
                 if let Some(root) = old_root {
-                    session = cache::open(&root, &dir, false, &AtomicBool::new(false), &p).ok();
+                    session = cache::open_with_options(
+                        &root,
+                        &dir,
+                        false,
+                        deep_ports,
+                        &AtomicBool::new(false),
+                        &p,
+                    )
+                    .ok();
                 }
             }
+            let capacity_started = std::time::Instant::now();
             let capacity = session
                 .as_ref()
                 .and_then(|s| retrotree::storage::volume_capacity(&s.scope.real_root));
+            if matches!(job_name, "open" | "open_rebuild") {
+                retrotree::startup_trace::event(
+                    "volume_capacity_complete",
+                    format_args!(
+                        "duration_us={} available={}",
+                        capacity_started.elapsed().as_micros(),
+                        capacity.is_some()
+                    ),
+                );
+            }
             let cancelled = c.load(Ordering::Acquire) && error.is_some();
+            retrotree::startup_trace::event(
+                "worker_result_ready",
+                format_args!(
+                    "job={job_name} duration_us={} error={:?}",
+                    worker_started.elapsed().as_micros(),
+                    error
+                ),
+            );
             let _ = tx.send(ResultData {
                 cancelled,
                 session,
@@ -296,6 +463,7 @@ impl Worker {
                 operation_errors,
                 operation_cancelled,
                 smart_stats,
+                view_index,
             });
         });
         Self {
@@ -327,6 +495,7 @@ impl Worker {
                 operation_errors: Vec::new(),
                 operation_cancelled: false,
                 smart_stats: None,
+                view_index: None,
             }),
         }
     }
