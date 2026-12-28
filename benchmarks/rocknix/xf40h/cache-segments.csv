@@ -1,0 +1,2 @@
+version,commit,date,device,firmware,filesystem,measurement_class,main_cache_mib,ports_cache_mib,total_cache_mib,ports_segments,source,notes
+0.1.0-alpha.6.5,4df4fe9,,XF40H,ROCKNIX/AURKNIX 20260809,,historical,2.6,4.0,6.6,22,User physical validation report,Experimental approximate sizes observed via SSH; integrity and completeness unverified (RT-020 and RT-021)

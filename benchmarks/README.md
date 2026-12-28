@@ -6,6 +6,8 @@ This directory preserves RetroTree Analyzer performance observations and reprodu
 
 The [device notes](rocknix/xf40h/hardware.md) describe the available hardware information and provenance. The [performance](rocknix/xf40h/performance.csv), [startup](rocknix/xf40h/startup-tests.csv), and [Smart](rocknix/xf40h/smart-tests.csv) CSVs contain the recorded values.
 
+The [Alpha 6.5 segmented-cache observation](rocknix/xf40h/cache-segments.csv) records approximate physical sizes and segment count. Integrity and completeness remain under investigation, so these values are excluded from performance comparison charts.
+
 | Metric | Generated chart |
 | --- | --- |
 | Resident memory | [memory.svg](charts/xf40h/memory.svg) |

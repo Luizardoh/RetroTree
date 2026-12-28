@@ -1,5 +1,13 @@
 # RetroTree — progreso y registro de decisiones
 
+### Validación física de Alpha 6.5 — regresiones y candidata Alpha 6.5.1
+
+- El usuario informó resultados de `0.1.0-alpha.6.5` (`4df4fe9`) en XF40H, RK3326 ARM64, ROCKNIX/AURKNIX 20260809. La versión aún no está estabilizada.
+- Se registraron RT-018–RT-023 en BUGS.md para tamaños, completitud, aparente rechazo de caché, contenido de Ports, retorno al padre y repetición involuntaria de navegación. Las causas siguen en investigación. La presencia física de la caché quedó confirmada por SSH; su pérdida física no está demostrada.
+- Alpha 6.5.1 queda como candidata correctiva. Se suspende el avance a Alpha 7 hasta la validación física de las correcciones en XF40H. Se conserva el alcance de Alpha 7–9.
+- Se registraron como observaciones experimentales unos 2,6 MiB de caché principal, 4,0 MiB de Ports, 6,6 MiB en total y 22 segmentos en `benchmarks/rocknix/xf40h/cache-segments.csv`. La integridad y completitud siguen sin validar; estas cifras no acreditan una mejora de rendimiento.
+- Las pruebas automatizadas por sí solas no cierran las incidencias. Este registro es documental y no incluye correcciones de código.
+
 ### 27 de diciembre de 2026 — Alpha 6.5, consolidación A y avance B
 
 - Se analizó una copia temporal de `rt-2a2c1f51f5806129.rtc` usando el parser existente. El archivo original quedó fuera del repositorio y su checksum no cambió. La base ocupa 4.237.926 bytes y el journal 19.234.392 bytes, con 8.675 registros. El journal equivale al 81,9 % del archivo y a 4,54 veces la base.

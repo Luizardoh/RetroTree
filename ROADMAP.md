@@ -44,6 +44,12 @@ Alpha 6 corrige RT-009: el worker refresca en orden los directorios padre afecta
 
 La candidata `0.1.0-alpha.6.5` consolida la compactación adaptativa de la Fase A y continúa la Fase B con agregados de Ports y segmentos secundarios opcionales. La regeneración completa RTCACHE3 → RTCACHE4 es intencional. La primera apertura puede requerir un escaneo prolongado, preserva preferencias y no toca archivos ROM. La apertura de detalles Ports en Smart verifica la instalación solicitada. Windows x64 valida fixtures, persistencia y builds. La validación Linux/ARM64, la prueba física de caché y el perfil de RAM quedan pendientes. Esta candidatura no cierra RT-016 mediante una afirmación de causa raíz y no cambia las incidencias UI asignadas a Alpha 7–9.
 
+### Alpha 6.5.1 — estabilización correctiva candidata
+
+La validación física de Alpha 6.5 en XF40H reveló RT-018–RT-023. Se propone Alpha 6.5.1 para recuperar la coherencia de tamaños y completitud, la reutilización de caché, la exploración de Ports y la navegación. Las causas siguen en investigación.
+
+El avance hacia Alpha 7 queda temporalmente suspendido hasta validar físicamente la corrección en XF40H. Se conservan las asignaciones y el alcance existentes de Alpha 7, Alpha 8 y Alpha 9. No se trasladan automáticamente sus incidencias a Alpha 6.5.1.
+
 ### Estabilización previa a Beta 1
 
 La ronda de pruebas funcionales de Alpha 5 quedó cerrada por confirmación del usuario. El cierre no cambia el estado individual de las incidencias de BUGS.md. La auditoría de RT-001–RT-014 recomienda distribuir la estabilización entre versiones acotadas. No hay una versión reservada para internacionalización.

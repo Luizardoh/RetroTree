@@ -726,6 +726,110 @@ La advertencia de «Deep scan in Ports» deberá indicar el posible mayor consum
 
 Alpha 6.5 implementa agregados por instalación en el índice principal y segmentos detallados secundarios opt-in. La entrada a una instalación desde Smart fuerza un escaneo de esa instalación, ya que el sello de la raíz inmediata no demuestra que los descendientes profundos sigan iguales. La caché cambia deliberadamente de RTCACHE3 a RTCACHE4 y la primera apertura regenera el índice completo, con preferencias separadas. Los detalles de diseño y validación están en `docs/CACHE_STARTUP_DIAGNOSTIC.md`. La prueba física, el consumo de RAM en el caso real y la validación ARM64 siguen pendientes. La incidencia RT-016 sobre los recorridos profundos iniciales no se da por resuelta ni se atribuye una causa raíz nueva sin las trazas de hardware.
 
+### RT-018 — Tamaños incorrectos después de explorar Ports
+
+- **Componente** Analizador / Índice / Agregados / Mapa y Lista
+- **Prioridad** Crítica, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — Tras completar un escaneo profundo inicial, entrar en Ports muestra tamaños incorrectos en algunas instalaciones. Al volver al directorio principal, numerosos directorios muestran tamaños incorrectos. La secuencia se informó en hardware; faltan valores esperados y observados por nodo.
+
+**Esperado** — Explorar y regresar conserva los tamaños lógicos y físicos del índice, sin alterar agregados ajenos.
+
+**Hipótesis pendientes** — Corrupción del índice en memoria, propagación incorrecta de agregados o representación visual. Ninguna causa está confirmada. Comparar con RT-019 y RT-021.
+
+**Criterios de aceptación** — Comparar tamaños antes y después de entrar y salir de instalaciones, en Mapa y Lista, contra el índice y un fixture conocido. Verificar agregados de ancestros y repetir tras recargar la caché en XF40H.
+
+### RT-019 — Pérdida inesperada de completitud tras explorar Ports
+
+- **Componente** Analizador / Índice / Completitud / Smart
+- **Prioridad** Crítica, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — Después de un escaneo inicial completo, explorar Ports provoca indicadores `!` en numerosos directorios, estado «Incompleto» y nuevos escaneos profundos. Se reproduce con el escaneo profundo de Ports desactivado. Activarlo parece mejorar inicialmente la situación, aunque persisten anomalías.
+
+**Esperado** — Una instalación agregada intencionalmente conserva su estado definido y no se interpreta como una rama incompleta que requiera recuperación.
+
+**Hipótesis pendientes** — Revisar la distinción entre agregación, completitud real y disponibilidad de detalles, y su propagación al navegar. Posible relación con RT-018 y RT-021 sin causa común confirmada.
+
+**Criterios de aceptación** — Comprobar estados antes y después de explorar Ports con la opción activa e inactiva. Smart debe recuperar ramas realmente incompletas y conservar completas las válidas sin recorridos innecesarios. Validar tras reiniciar en XF40H.
+
+### RT-020 — Aparente pérdida o rechazo de caché al arrancar
+
+- **Componente** Analizador / Caché / Identidad / Arranque
+- **Prioridad** Crítica, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — En algunos arranques se muestran 0 B y aparentemente no se reutiliza el índice anterior. Tras cerrar, la inspección por SSH confirmó la caché principal `rt-2a2c1f51f5806129.rtc` de unos 2,6 MiB y `ports/` de unos 4,0 MiB con 22 segmentos, unos 6,6 MiB en total. Se informaron 6,3 GiB libres en `/storage` y 4,1 GiB en `/roms`. No había procesos de RetroTree activos. Un archivo de bloqueo de 0 B está presente y por sí solo no demuestra un defecto. La frecuencia exacta del fallo sigue pendiente.
+
+**Esperado** — Una caché válida se reutiliza y su tamaño se comunica correctamente. Un rechazo debe indicar el motivo y preservar los datos cuando corresponda.
+
+**Hipótesis pendientes** — Investigar carga, validación, persistencia, identidad, generaciones y representación del tamaño. La pérdida física de la caché no está confirmada.
+
+**Criterios de aceptación** — Registrar el resultado y motivo de carga, contrastar tamaños físicos y mostrados, y repetir cierres y arranques con caché válida en XF40H. Verificar rechazo seguro ante segmentos inválidos usando fixtures.
+
+### RT-021 — Contenido de instalaciones de Ports no disponible
+
+- **Componente** Analizador / Ports / Carga de segmentos / Mapa y Lista
+- **Prioridad** Alta, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — Con el escaneo profundo habilitado, abrir una instalación como `pokemonanil` inicia una carga o escaneo. Al terminar, Mapa muestra «Sin bloques visibles» y Lista permanece vacía. Hay segmentos en disco, sin confirmación de que se carguen o utilicen correctamente.
+
+**Esperado** — Mostrar los descendientes de la instalación al completar la carga y permitir explorarlos.
+
+**Hipótesis pendientes** — Revisar asociación y carga de segmentos, integración de la vista compuesta y restauración de ubicación. Relacionar con RT-018, RT-019 y RT-022 durante el diagnóstico.
+
+**Criterios de aceptación** — Abrir instalaciones con detalles persistidos y recién indexados, verificar contenido y tamaños en ambas vistas y repetir en XF40H. Diferenciar carga pendiente, error y directorio realmente vacío.
+
+### RT-022 — Pérdida de contexto de navegación tras cargar Ports
+
+- **Componente** Analizador / Navegación / Carga de Ports
+- **Prioridad** Alta, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — En XF40H, entrar en `/roms/ports` y pulsar B sin abrir una instalación regresa a `/roms`. Si se abre `pokemonanil`, al terminar la carga Mapa y Lista quedan vacíos y B abre el menú principal. Si se cancela la carga, B también abre el menú principal. El usuario queda atrapado en el contexto de Ports.
+
+**Esperado** — B regresa al directorio padre desde una instalación después de completar o cancelar la carga, con una sola pulsación cuando no haya un diálogo activo.
+
+**Hipótesis pendientes** — Auditar historial, foco, ubicación y transiciones del worker al completar o cancelar. RT-021 puede compartir una causa, todavía sin confirmar.
+
+**Criterios de aceptación** — Comparar el control sin abrir instalaciones con carga completada, cancelada y fallida. Verificar retorno y foco en Mapa y Lista, incluidos varios niveles, y repetir físicamente en XF40H.
+
+### RT-023 — Repetición involuntaria de navegación en Ports
+
+- **Componente** Analizador / Entrada / Navegación / Treemap
+- **Prioridad** Alta, propuesta
+- **Estado** En investigación
+- **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+
+**Observado y reproducción** — Al entrar en Ports se observa un movimiento equivalente a pulsar repetidamente derecha durante un periodo prolongado. Faltan trazas de entrada y una secuencia mínima aislada.
+
+**Esperado** — El foco responde solo a entradas reales y a la repetición prevista mientras se mantiene la dirección.
+
+**Hipótesis pendientes** — Eventos acumulados, repetición del D-pad o stick, reconstrucción del treemap, actualizaciones asíncronas, cambios de foco o bloqueos del hilo principal. La causa sigue sin confirmar.
+
+**Criterios de aceptación** — Trazar eventos, foco y tiempos al entrar en Ports durante y después de la carga. Verificar pulsaciones breves, sostenidas y liberación en D-pad y stick, sin desplazamientos adicionales, y validar en XF40H.
+
+**Cierre de RT-018–RT-023** — Mantener cada incidencia abierta hasta comprobar sus criterios en pruebas automatizadas y en una validación física posterior en XF40H. Las pruebas automatizadas por sí solas no cierran estas incidencias.
+
 ## Historial de incidencias resueltas
 
 - RT-001 — Alpha 4 agrega el atajo START + SELECT con cierre seguro y evita despachar las acciones individuales al formar la combinación. Pruebas automáticas cubren ambos órdenes y el mapeo SDL Start/Back. Validación física pendiente.
