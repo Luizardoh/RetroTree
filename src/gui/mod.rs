@@ -377,10 +377,14 @@ struct App {
 }
 impl App {
     fn index_snapshot(&self) -> Option<std::sync::Arc<retrotree::filesystem::index::Index>> {
-        self.session
+        self.view_index
             .as_ref()
-            .map(|session| std::sync::Arc::clone(&session.index))
-            .or_else(|| self.view_index.as_ref().map(std::sync::Arc::clone))
+            .map(std::sync::Arc::clone)
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .map(|session| std::sync::Arc::clone(&session.index))
+            })
     }
 
     fn smart_running(&self) -> bool {
@@ -481,7 +485,11 @@ impl App {
         }
         self.checkpoint = if matches!(
             job,
-            Job::Update(..) | Job::Compact | Job::AutoCompact | Job::Delete(..)
+            Job::Update(..)
+                | Job::Compact
+                | Job::AutoCompact
+                | Job::Delete(..)
+                | Job::LoadPortsDetails(..)
         ) {
             self.session.as_ref().map(|s| {
                 self.browser.checkpoint(
@@ -3355,6 +3363,181 @@ mod tests {
 
         assert!(app.browser.location.path.as_os_str().is_empty());
         assert!(app.worker.is_none());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cancelling_ports_detail_load_preserves_back_navigation_history() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "retrotree-ports-cancel-navigation-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = base.join("root");
+        let cache_dir = base.join("cache");
+        fs::create_dir_all(root.join("ports/game/data")).unwrap();
+        for entry in 0..256 {
+            fs::write(
+                root.join("ports/game/data")
+                    .join(format!("entry-{entry:04}.bin")),
+                [entry as u8],
+            )
+            .unwrap();
+        }
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let mut app = App::new(None, Some(cache_dir.clone()), 640, 480);
+        app.root = Some(root);
+        app.mode = Mode::Manual;
+        app.browser.tab = Tab::Map;
+        app.session = Some(session);
+        app.view_index = app
+            .session
+            .as_ref()
+            .map(|session| std::sync::Arc::clone(&session.index));
+        let ports = app
+            .session
+            .as_ref()
+            .unwrap()
+            .index
+            .find(Path::new("ports"))
+            .unwrap();
+        assert!(
+            app.browser
+                .enter(&app.session.as_ref().unwrap().index, Target::Node(ports))
+        );
+        let game = app
+            .session
+            .as_ref()
+            .unwrap()
+            .index
+            .find(Path::new("ports/game"))
+            .unwrap();
+        assert!(
+            app.session.as_ref().unwrap().index.nodes()[game as usize]
+                .aggregate_generation
+                .is_some()
+        );
+        app.browser.focus = Some(Target::Node(game));
+
+        app.open();
+        assert!(
+            app.worker.is_some(),
+            "open did not schedule detail load: {}",
+            app.message
+        );
+        assert!(app.ports_loading());
+        app.action(Action::B);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.worker.is_some() && Instant::now() < deadline {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            app.worker.is_none(),
+            "detail worker did not finish cancellation"
+        );
+        assert_eq!(app.browser.location.path, Path::new("ports"));
+        assert!(app.browser.back(), "the existing Ports history was lost");
+        assert!(app.browser.location.path.as_os_str().is_empty());
+
+        drop(app);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn ports_detail_load_populates_map_and_list_and_back_returns_to_ports() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "retrotree-ports-detail-navigation-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = base.join("root");
+        let cache_dir = base.join("cache");
+        fs::create_dir_all(root.join("ports/game/data")).unwrap();
+        fs::write(root.join("ports/game/data/rom.bin"), b"ports contents").unwrap();
+        let session = retrotree::filesystem::cache::open_with_options(
+            &root,
+            &cache_dir,
+            false,
+            true,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let mut app = App::new(None, Some(cache_dir.clone()), 640, 480);
+        app.root = Some(root);
+        app.mode = Mode::Manual;
+        app.browser.tab = Tab::Map;
+        app.session = Some(session);
+        app.view_index = app
+            .session
+            .as_ref()
+            .map(|session| std::sync::Arc::clone(&session.index));
+        let ports = app
+            .session
+            .as_ref()
+            .unwrap()
+            .index
+            .find(Path::new("ports"))
+            .unwrap();
+        assert!(
+            app.browser
+                .enter(&app.session.as_ref().unwrap().index, Target::Node(ports))
+        );
+        let game = app
+            .session
+            .as_ref()
+            .unwrap()
+            .index
+            .find(Path::new("ports/game"))
+            .unwrap();
+        app.browser.focus = Some(Target::Node(game));
+        app.open();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.worker.is_some() && Instant::now() < deadline {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.worker.is_none(), "detail worker did not finish");
+        assert_eq!(app.browser.location.path, Path::new("ports/game"));
+        let detail = app.index_snapshot().unwrap();
+        let rom = detail
+            .find(Path::new("ports/game/data/rom.bin"))
+            .unwrap_or_else(|| panic!("{} · {:?}", app.message, app.notice));
+        assert_eq!(detail.nodes()[rom as usize].logical, 14);
+
+        app.rebuild_scene();
+        assert!(
+            app.scene
+                .blocks
+                .iter()
+                .any(|block| { block.block.target == Target::Node(rom) })
+        );
+        app.action(Action::R1);
+        app.rebuild_scene();
+        app.refresh_rows(frame(app.width, app.height));
+        let data = detail.find(Path::new("ports/game/data")).unwrap();
+        assert!(app.scene.rows.iter().any(|row| row.id == data));
+        app.action(Action::B);
+        assert_eq!(app.browser.location.path, Path::new("ports"));
+        app.action(Action::B);
+        assert!(app.browser.location.path.as_os_str().is_empty());
+
+        drop(app);
         let _ = fs::remove_dir_all(base);
     }
 
