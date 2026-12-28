@@ -765,9 +765,12 @@ mod hierarchy_tests {
             })
             .unwrap();
         assert_eq!(files_empty, &[file_a]);
-        assert_ne!(index.relative_path(file_a), index.relative_path(file_b));
+        assert_ne!(
+            index.relative_path(file_a).unwrap(),
+            index.relative_path(file_b).unwrap()
+        );
         assert_eq!(
-            index.relative_path(file_a).parent(),
+            index.relative_path(file_a).unwrap().parent(),
             Some(std::path::Path::new("RetroTree_TEST_52/dir_1"))
         );
     }

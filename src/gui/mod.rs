@@ -387,6 +387,19 @@ impl App {
             })
     }
 
+    fn focused_path(&self) -> Option<PathBuf> {
+        let Target::Node(id) = self.browser.focus.as_ref()? else {
+            return None;
+        };
+        self.index_snapshot()?.relative_path(*id)
+    }
+
+    fn node_is_marked(&self, id: NodeId) -> bool {
+        self.index_snapshot()
+            .and_then(|index| index.relative_path(id))
+            .is_some_and(|path| self.browser.marks.contains(&path))
+    }
+
     fn smart_running(&self) -> bool {
         self.worker.is_some() && self.activity == "Verificando cambios detectables…"
     }
@@ -491,9 +504,9 @@ impl App {
                 | Job::Delete(..)
                 | Job::LoadPortsDetails(..)
         ) {
-            self.session.as_ref().map(|s| {
+            self.index_snapshot().map(|index| {
                 self.browser.checkpoint(
-                    &s.index,
+                    &index,
                     match &job {
                         Job::Update(p, _) => Some(p.as_path()),
                         Job::Delete(_) => Some(std::path::Path::new("")),
@@ -506,9 +519,6 @@ impl App {
         };
         self.notice = None;
         self.started = Instant::now();
-        if let Some(session) = &self.session {
-            self.view_index = Some(std::sync::Arc::clone(&session.index));
-        }
         self.worker = Some(Worker::start(
             job,
             self.session.take(),
@@ -556,7 +566,7 @@ impl App {
                         let Target::Node(id) = self.browser.focus.as_ref()? else {
                             return None;
                         };
-                        Some(index.relative_path(*id))
+                        index.relative_path(*id)
                     })
                     .is_some_and(|focused| focused == *path)
             });
@@ -706,6 +716,9 @@ impl App {
             return;
         };
         let index = index.as_ref();
+        if !self.browser.focus_is_valid(index) {
+            self.browser.focus = None;
+        }
         let mut scene = Scene::default();
         let group_hash = {
             use std::hash::{Hash, Hasher};
@@ -766,7 +779,9 @@ impl App {
                             (
                                 n.name.to_string_lossy().into_owned(),
                                 n.kind,
-                                self.browser.marks.contains(&index.relative_path(*id)),
+                                index
+                                    .relative_path(*id)
+                                    .is_some_and(|path| self.browser.marks.contains(&path)),
                                 n.complete,
                             )
                         }
@@ -857,12 +872,12 @@ impl App {
         };
         let index = index.as_ref();
         self.scene.details = match &self.browser.focus {
-            Some(Target::Node(id)) if (*id as usize) < index.nodes().len() => {
+            Some(Target::Node(id)) if index.relative_path(*id).is_some() => {
                 let n = &index.nodes()[*id as usize];
                 let path = self
                     .root
                     .as_ref()
-                    .map(|root| root.join(index.relative_path(*id)))
+                    .and_then(|root| index.relative_path(*id).map(|path| root.join(path)))
                     .unwrap_or_default();
                 let total = self.scene.scope_total;
                 let percent = if total == 0 {
@@ -974,15 +989,30 @@ impl App {
         else {
             return;
         };
+        if !self.browser.focus_is_valid(&index) {
+            self.browser.reconcile(&index);
+            self.notice =
+                Some("Referencia de navegación obsoleta; se restauró un contexto válido".into());
+            self.dirty = true;
+            return;
+        }
         if let Target::Node(id) = &target
-            && index.nodes()[*id as usize].aggregate_generation.is_some()
+            && let Some(node) = index.nodes().get(*id as usize)
+            && node.aggregate_generation.is_some()
         {
             if self.worker.is_some() {
                 self.notice =
                     Some("Espere a que termine la comprobación actual para abrir Ports".into());
                 return;
             }
-            let path = index.relative_path(*id);
+            let Some(path) = index.relative_path(*id) else {
+                self.browser.reconcile(&index);
+                self.notice = Some(
+                    "Referencia de navegación obsoleta; se restauró el contexto seguro".into(),
+                );
+                self.dirty = true;
+                return;
+            };
             self.pending_ports_open = Some(path.clone());
             self.start(Job::LoadPortsDetails(path, self.mode == Mode::Smart));
             return;
@@ -1022,11 +1052,15 @@ impl App {
             self.marked_bytes = self.browser.marked_total(&index);
             for v in &mut self.scene.blocks {
                 if let Target::Node(id) = v.block.target {
-                    v.marked = self.browser.marks.contains(&index.relative_path(id));
+                    v.marked = index
+                        .relative_path(id)
+                        .is_some_and(|path| self.browser.marks.contains(&path));
                 }
             }
             for row in &mut self.scene.rows {
-                row.marked = self.browser.marks.contains(&index.relative_path(row.id));
+                row.marked = index
+                    .relative_path(row.id)
+                    .is_some_and(|path| self.browser.marks.contains(&path));
             }
             self.refresh_details();
         }
@@ -1040,6 +1074,15 @@ impl App {
     }
     fn context(&mut self) {
         let mut items = Vec::new();
+        if let Some(index) = self.index_snapshot()
+            && !self.browser.focus_is_valid(&index)
+        {
+            self.browser.reconcile(&index);
+            self.notice =
+                Some("Referencia de navegación obsoleta; se restauró un contexto válido".into());
+            self.dirty = true;
+            return;
+        }
         if self.can_navigate_index()
             && let Some(index) = self.index_snapshot()
             && let Some(target) = &self.browser.focus
@@ -1047,7 +1090,9 @@ impl App {
             items.push(("Información".into(), Command::Info));
             match target {
                 Target::Node(id) => {
-                    let selected = self.browser.marks.contains(&index.relative_path(*id));
+                    let selected = index
+                        .relative_path(*id)
+                        .is_some_and(|path| self.browser.marks.contains(&path));
                     items.push((
                         if selected {
                             "Deseleccionar"
@@ -1057,7 +1102,9 @@ impl App {
                         .into(),
                         Command::Mark,
                     ));
-                    if index.nodes()[*id as usize].kind == EntryKind::Directory {
+                    if index.nodes().get(*id as usize).is_some_and(|node| {
+                        node.kind == EntryKind::Directory && index.relative_path(*id).is_some()
+                    }) {
                         items.push(("Abrir".into(), Command::Open));
                         items.push(("Actualizar superficialmente".into(), Command::Verify(false)));
                         items.push(("Reescanear directorio".into(), Command::Verify(true)));
@@ -1126,6 +1173,13 @@ impl App {
         let Some(index) = self.index_snapshot() else {
             return;
         };
+        if !index.validate_structure() {
+            self.notice = Some(
+                "La estructura del índice no es válida; se bloqueó la eliminación por seguridad"
+                    .into(),
+            );
+            return;
+        }
         if self.worker.is_some() && !self.smart_running() {
             self.notice = Some("Espere a que termine la operación actual".into());
             return;
@@ -1136,11 +1190,17 @@ impl App {
                 Some("Espere a que finalice la verificación Smart antes de eliminar".into());
             return;
         }
+        if !selected && !self.browser.focus_is_valid(index) {
+            self.notice = Some(
+                "Referencia de navegación obsoleta; se canceló la eliminación por seguridad".into(),
+            );
+            return;
+        }
         let paths = if selected {
             retrotree::browser::normalize_selected_paths(self.browser.marks.iter().cloned())
         } else {
             match &self.browser.focus {
-                Some(Target::Node(id)) => vec![index.relative_path(*id)],
+                Some(Target::Node(id)) => index.relative_path(*id).into_iter().collect(),
                 _ => Vec::new(),
             }
         };
@@ -1167,6 +1227,15 @@ impl App {
                     .map(|target| (id, target))
             })
             .collect();
+        if targets
+            .iter()
+            .any(|(id, target)| index.relative_path(*id).as_deref() != Some(target.path.as_path()))
+        {
+            self.notice = Some(
+                "La referencia del índice cambió; se canceló la vista previa por seguridad".into(),
+            );
+            return;
+        }
         if targets.is_empty() {
             self.notice =
                 Some("Las agrupaciones virtuales y elementos especiales no se eliminan".into());
@@ -1461,19 +1530,24 @@ impl App {
             }
             Command::Compact => self.start(Job::Compact),
             Command::Verify(recursive) => {
-                if let Some(s) = &self.session {
+                if let Some(index) = self.index_snapshot() {
                     let path = match &self.browser.focus {
-                        Some(Target::Node(id))
-                            if s.index.nodes()[*id as usize].kind == EntryKind::Directory =>
-                        {
-                            s.index.relative_path(*id)
+                        Some(Target::Node(id)) => {
+                            let Some(target_path) = index.relative_path(*id) else {
+                                self.notice = Some(
+                                    "Referencia de navegación obsoleta; no se inició la actualización".into(),
+                                );
+                                return;
+                            };
+                            if index.nodes()[*id as usize].kind == EntryKind::Directory {
+                                target_path
+                            } else {
+                                target_path
+                                    .parent()
+                                    .map(std::path::Path::to_owned)
+                                    .unwrap_or_default()
+                            }
                         }
-                        Some(Target::Node(id)) => s
-                            .index
-                            .relative_path(*id)
-                            .parent()
-                            .unwrap_or_else(|| std::path::Path::new(""))
-                            .to_owned(),
                         _ => self.browser.location.path.clone(),
                     };
                     self.start(Job::Update(path, recursive));
@@ -1660,9 +1734,18 @@ impl App {
         if self.browser.location.path.starts_with(prefix) {
             return;
         }
+        let checkpoint = self
+            .index_snapshot()
+            .map(|index| self.browser.checkpoint(&index, None));
         self.ports_detail_prefix = None;
         if let Some(session) = &self.session {
             self.view_index = Some(std::sync::Arc::clone(&session.index));
+            if let Some(checkpoint) = checkpoint {
+                self.browser.restore(&session.index, checkpoint);
+            } else {
+                self.browser.reconcile(&session.index);
+            }
+            self.marked_bytes = self.browser.marked_total(&session.index);
         }
         self.generation = self.generation.wrapping_add(1);
         self.map_key = None;
@@ -1692,7 +1775,9 @@ impl App {
                     label: n.name.to_string_lossy().into_owned(),
                     kind: n.kind,
                     size: self.metrics.weight(index, id),
-                    marked: self.browser.marks.contains(&index.relative_path(id)),
+                    marked: index
+                        .relative_path(id)
+                        .is_some_and(|path| self.browser.marks.contains(&path)),
                 }
             })
             .collect();
@@ -1700,6 +1785,7 @@ impl App {
     }
     fn draw(&self, c: &mut Canvas<Window>, t: &mut Text<'_>) -> Result<(), String> {
         let f = frame(self.width, self.height);
+        let active_index = self.index_snapshot();
         c.set_draw_color(BG);
         c.clear();
         fill(c, f.header, PANEL)?;
@@ -2092,7 +2178,7 @@ impl App {
                 )?;
             } else if i == 2
                 && let Some(Target::Node(id)) = &self.browser.focus
-                && let Some(session) = &self.session
+                && active_index.is_some()
                 && let Some((parent, leaf)) = s.rsplit_once(['/', '\\'])
             {
                 let separator = if s.contains('\\') { "\\" } else { "/" };
@@ -2106,10 +2192,7 @@ impl App {
                 let leaf_width = t.measured_width(&leaf_text, f.font);
                 let parent_width =
                     r.w.saturating_sub(leaf_width.saturating_add(separator_width));
-                let marked = self
-                    .browser
-                    .marks
-                    .contains(&session.index.relative_path(*id));
+                let marked = self.node_is_marked(*id);
                 let parent_text = fit_text_by_width(parent, parent_width, f.font, |text, size| {
                     t.measured_width(text, size)
                 });
@@ -2188,17 +2271,8 @@ impl App {
             let cell = self.width / 4;
             let size = fh.saturating_sub(1).clamp(12, 20);
             let focused_selected = self
-                .session
-                .as_ref()
-                .and_then(|session| match &self.browser.focus {
-                    Some(Target::Node(id)) => Some(
-                        self.browser
-                            .marks
-                            .contains(&session.index.relative_path(*id)),
-                    ),
-                    _ => None,
-                })
-                .unwrap_or(false);
+                .focused_path()
+                .is_some_and(|path| self.browser.marks.contains(&path));
             let labels = [
                 ("A", "Abrir", ACCENT),
                 ("B", "Atrás", Color::RGB(255, 147, 147)),
@@ -3315,6 +3389,56 @@ mod tests {
     }
 
     #[test]
+    fn focused_detail_node_is_resolved_against_the_active_ports_snapshot() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-detail-node-scope-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        let install = root.join("ports").join("game");
+        fs::create_dir_all(&install).unwrap();
+        for n in 0..32 {
+            fs::write(install.join(format!("item-{n:02}.rom")), [n as u8]).unwrap();
+        }
+        let mut session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let detail = session
+            .ports_detail_view(
+                Path::new("ports/game"),
+                false,
+                &std::sync::atomic::AtomicBool::new(false),
+                &std::sync::Mutex::default(),
+            )
+            .unwrap();
+        let detail_id = detail.find(Path::new("ports/game/item-31.rom")).unwrap();
+        assert!(detail_id as usize >= session.index.nodes().len());
+        let mut app = App::new(None, None, 640, 480);
+        app.session = Some(session);
+        app.view_index = Some(detail);
+        app.browser.focus = Some(Target::Node(detail_id));
+        assert_eq!(
+            app.focused_path().as_deref(),
+            Some(Path::new("ports/game/item-31.rom"))
+        );
+        app.browser
+            .marks
+            .insert(PathBuf::from("ports/game/item-31.rom"));
+        assert!(app.node_is_marked(detail_id));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn back_from_reconciled_empty_directory_works_without_worker_in_manual_mode() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3717,7 +3841,7 @@ mod tests {
         assert_eq!(app.browser.marks.len(), 1);
         app.rebuild_scene();
         let focused = app.browser.focus.as_ref().and_then(|target| match target {
-            Target::Node(id) => Some(index.relative_path(*id)),
+            Target::Node(id) => index.relative_path(*id),
             Target::Other(_) | Target::Empty(_) => None,
         });
         assert_eq!(focused.as_deref(), Some(Path::new("sub")));

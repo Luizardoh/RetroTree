@@ -170,7 +170,9 @@ pub(crate) fn scan(
             status = ScanStatus::Cancelled;
             break;
         }
-        let path = index.relative_path(id);
+        let path = index
+            .relative_path(id)
+            .ok_or_else(|| io::Error::other("invalid node ancestry in scan index"))?;
         progress.current_directory.clone_from(&path);
         let before = adapter.directory_stamp(&path);
         let mut reader = match adapter.open_directory(&path) {
@@ -267,7 +269,9 @@ pub(crate) fn scan(
             let kind = entry.kind;
             let child = index.add(id, entry, counted);
             if matches!(kind, EntryKind::Unknown | EntryKind::Boundary) {
-                let child_path = index.relative_path(child);
+                let child_path = index
+                    .relative_path(child)
+                    .ok_or_else(|| io::Error::other("invalid child ancestry in scan index"))?;
                 issue(
                     &mut index,
                     child,
@@ -280,7 +284,9 @@ pub(crate) fn scan(
                 status = ScanStatus::Partial;
             } else if kind == EntryKind::Directory {
                 if depth >= limits.max_depth {
-                    let child_path = index.relative_path(child);
+                    let child_path = index
+                        .relative_path(child)
+                        .ok_or_else(|| io::Error::other("invalid child ancestry in scan index"))?;
                     issue(
                         &mut index,
                         child,

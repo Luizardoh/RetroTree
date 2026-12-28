@@ -373,6 +373,9 @@ pub fn get_tree(d: &mut Decoder<'_>, cancel: &std::sync::atomic::AtomicBool) -> 
     }
     drop(ids);
     index.finish_decoding();
+    if !index.validate_structure() {
+        return Err(invalid());
+    }
     Ok(index)
 }
 

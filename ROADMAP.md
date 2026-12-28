@@ -52,6 +52,12 @@ Las fixtures automatizadas comprueban contenido en Mapa y Lista, retorno despué
 
 El avance hacia Alpha 7 queda temporalmente suspendido hasta validar físicamente la corrección en XF40H. Se conservan las asignaciones y el alcance existentes de Alpha 7, Alpha 8 y Alpha 9. No se trasladan automáticamente sus incidencias a Alpha 6.5.1.
 
+### Alpha 6.5.2 — referencias de Ports y estabilidad de índice
+
+Dos crashes de Alpha 6.5.1, reproducidos con caché anterior y regenerada, identificaron una mezcla entre IDs del índice compuesto de Ports y el índice principal en `App::draw`. Alpha 6.5.2 candidato resuelve marcas y foco mediante el snapshot activo, persiste checkpoints como rutas, vuelve a resolverlos al sustituir snapshots y rechaza contextos inválidos antes de renderizar acciones o previsualizar una eliminación. El decoder valida la estructura del árbol. Las fixtures cubren IDs reordenados o reciclados, rutas y ciclo completo de caché/Smart/Ports con tamaños coherentes.
+
+La discrepancia de tamaños vista físicamente aún no se considera corregida ni causalmente ligada al crash. Los fixtures no la reproducen. Se requiere comparar tamaños por instalación antes y después de Smart en XF40H y registrar completitud, versión de índice activo y datos del segmento. Se conserva RTCACHE4/v2 y Ports RTC/1. La validación Linux x86_64, ARM64 y física sigue pendiente, por lo que Alpha 7 continúa suspendida.
+
 ### Estabilización previa a Beta 1
 
 La ronda de pruebas funcionales de Alpha 5 quedó cerrada por confirmación del usuario. El cierre no cambia el estado individual de las incidencias de BUGS.md. La auditoría de RT-001–RT-014 recomienda distribuir la estabilización entre versiones acotadas. No hay una versión reservada para internacionalización.

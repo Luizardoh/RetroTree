@@ -257,9 +257,21 @@ impl Index {
         }
         let mut id = 0;
         for part in path.components() {
-            let mut child = self.nodes[id as usize].first_child;
-            while child != NONE && self.nodes[child as usize].name != part.as_os_str() {
-                child = self.nodes[child as usize].next_sibling;
+            let mut child = self.nodes.get(id as usize)?.first_child;
+            let mut remaining = self.nodes.len();
+            while child != NONE {
+                if remaining == 0 {
+                    return None;
+                }
+                let node = self.nodes.get(child as usize)?;
+                if node.parent != id {
+                    return None;
+                }
+                if node.name == part.as_os_str() {
+                    break;
+                }
+                child = node.next_sibling;
+                remaining -= 1;
             }
             if child == NONE {
                 return None;

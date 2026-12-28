@@ -13,6 +13,16 @@ Alpha builds are experimental and do not constitute the first official public Be
 - Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
 
+## [0.1.0-alpha.6.5.2] - Candidate, not published
+
+### Fixed
+- Resolve node paths and selection state through the active Ports snapshot during rendering, rather than mixing detail-local node IDs with the primary session index.
+- Rebind browser focus, history, and virtual groups by validated paths and observed node identity when snapshots change, so reused or renumbered slots cannot silently refer to another item.
+- Reject invalid node ancestry and malformed cache tree relationships safely. Destructive previews stop when the active index structure or target path cannot be verified.
+
+### Tests
+- Add an end-to-end temporary fixture for scan, cache persistence, reopen, Smart refresh, Ports detail load, return to the primary index, and aggregate size/tree checks.
+
 ## [0.1.0-alpha.6.5.1] - Candidate, not published
 
 ### Fixed

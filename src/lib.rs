@@ -73,7 +73,7 @@ pub(crate) mod test_support {
                 allocated: None,
                 identity: None,
                 links: None,
-                modified_ns: None,
+                modified_ns: Some(1),
             },
             true,
         )

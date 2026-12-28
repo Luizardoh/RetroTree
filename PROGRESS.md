@@ -1,5 +1,17 @@
 # RetroTree — progreso y registro de decisiones
 
+### Alpha 6.5.2 — diagnóstico y corrección de referencias locales de Ports
+
+- En XF40H se confirmó dos veces el panic `Index::relative_path` → `App::draw`, una con caché anterior y otra con caché nueva. Los IDs observados excedían el índice consultado (`25288/25287` y `18785/18769`), así que la regeneración no era una solución.
+- Causa raíz confirmada en `App::draw`: el foco pertenecía a la vista compuesta de Ports, mientras dos comprobaciones de selección reconstruían su ruta contra el índice principal agregado. `NodeId` es un slot local a cada `Index`; la mezcla podía fallar por índice fuera de rango o, en un caso dentro de rango, atribuir la selección al elemento equivocado.
+- Se encontraron checkpoints que guardaban IDs numéricos para foco, historial y agrupaciones virtuales. Se cambiaron a rutas verificadas y se resuelven contra el snapshot nuevo. Los cambios de vista de Ports y de snapshot conservan un índice activo coherente antes de dibujar o aceptar operaciones.
+- `Index::relative_path` ahora devuelve `Option` y rechaza IDs inválidos, ciclos y cadenas de padre defectuosas. El decoder valida la estructura padre-hijo. La vista previa destructiva exige un índice estructuralmente válido y que el ID resuelva exactamente la misma ruta del objetivo. Las verificaciones de identidad del backend no cambiaron.
+- Pruebas añadidas para IDs fuera de rango/cíclicos, enlaces padre-hijo rotos, reordenamiento y reciclaje de IDs entre snapshots, foco de detalle con ID mayor que el índice principal, y ciclo integral con dos instalaciones — escaneo profundo, caché, cierre, reapertura, Smart, detalles, retorno y tamaños lógico/físico.
+- Los fixtures mantienen tamaño y estructura coherentes a lo largo del ciclo. La causa del crash queda cubierta. La diferencia de tamaño reportada físicamente no se atribuye a esta causa ni se cierra sin una comparación por ruta y trazas en XF40H.
+- Versión candidata del Analizador: `0.1.0-alpha.6.5.2`. Manager sigue en `0.1.0-alpha.1`; el commit de sincronización de su expectativa de versión ya está integrado en `main`, y el Manager no se modifica en esta corrección.
+- Validación Windows x64 con dependencias offline/bloqueadas: `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace --all-targets` (154 pruebas), `cargo build --offline --locked --workspace` y `cargo build --offline --locked --workspace --release` pasaron.
+- La validación Linux x86_64/ARM64 y XF40H sigue pendiente. Alpha 7 permanece suspendida. No se hará push, tag ni publicación.
+
 ### Alpha 6.5.1 — diagnóstico y correcciones iniciales
 
 - El usuario informó regresiones de Alpha 6.5 (`4df4fe9`) en XF40H, RK3326 ARM64, ROCKNIX/AURKNIX 20260809. No hay una copia local de la caché física; la evidencia original se conserva en el dispositivo.
@@ -10,9 +22,9 @@
 - Fixtures de agregados con dos instalaciones y una rama ajena a Ports verifican tamaños lógicos antes/después de abrir detalles y tras reabrir, con escaneo profundo activo e inactivo. RT-018 no se cierra porque la discrepancia física aún no tiene rutas y tamaños comparables.
 - Se añadieron trazas opt-in `RETROTREE_SMART_TRACE`, `RETROTREE_PORTS_TRACE` y `RETROTREE_INPUT_TRACE` para causas y rutas Smart, segmentos secundarios y entradas/repeticiones de control. RT-020 aún requiere captura del estado/log que mostró 0 B. La pérdida física de caché no está confirmada. RT-023 queda abierta hasta obtener traza física.
 - RTCACHE4/v2 y Ports RTC/1 no cambian. Alpha 6.5.1 mantiene compatibilidad con la caché Alpha 6.5 y no modifica preferencias ni archivos ROM/Ports.
-- Se subió la versión del analizador a `0.1.0-alpha.6.5.1`. Manager queda intacto en este worktree y mantiene su versión independiente `0.1.0-alpha.1`. Su prueba de validación aún contiene una aserción exacta de alpha.6.5, por lo que el workspace completo tendrá una prueba obsoleta hasta que la sesión responsable del Manager sincronice esa expectativa.
+- Se subió la versión del analizador a `0.1.0-alpha.6.5.1`. Manager mantuvo su versión independiente `0.1.0-alpha.1`. La prueba SemVer exacta se sincronizó posteriormente en `main` mediante un commit separado de pruebas del Manager.
 - Validación local Windows offline/locked: `cargo fmt --all -- --check`, `cargo check --offline --locked --workspace --all-targets`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked -p retrotree --all-targets` (98 pruebas), `cargo test --offline --locked -p retrotree-manager --test archive` (3 pruebas), `cargo build --offline --locked --workspace` y `cargo build --offline --locked --workspace --release` pasaron.
-- `cargo test --offline --locked --workspace --all-targets` ejecutó los 98 tests del analizador con éxito y 37 de 38 pruebas de Manager. Falló únicamente `manager::validation::tests::installed_alpha_two_recognizes_analyzer_alpha_six_point_five_as_update` porque su aserción exacta aún espera `retrotree::VERSION == 0.1.0-alpha.6.5`. Se dejó ese archivo sin cambios por instrucción del usuario para que lo sincronice la sesión del Manager.
+- En aquella ejecución, la suite completa tuvo una expectativa antigua de la prueba del Manager. Ese test se corrigió más adelante en `main`; la validación de Alpha 6.5.2 repetirá toda la suite.
 - Solo está instalado `x86_64-pc-windows-msvc`; no se compilaron targets Linux ni ROCKNIX ARM64. La validación física en XF40H permanece pendiente. El avance a Alpha 7 sigue suspendido hasta validarlas. No se hizo push, tag ni publicación.
 
 ### 27 de diciembre de 2026 — Alpha 6.5, consolidación A y avance B

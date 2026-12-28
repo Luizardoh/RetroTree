@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::mem::size_of;
 use std::path::PathBuf;
 
+/// Compact index-local slot. Never retain it across a snapshot replacement.
 pub type NodeId = u32;
 pub const NONE: NodeId = u32::MAX;
 mod updates;
@@ -137,6 +138,55 @@ impl Index {
         &self.nodes
     }
 
+    /// Check that every active node is reachable exactly once through its
+    /// parent's child chain, and that no free ID remains linked into the tree.
+    pub fn validate_structure(&self) -> bool {
+        if self.nodes.is_empty()
+            || self.nodes[0].parent != NONE
+            || self.nodes[0].next_sibling != NONE
+            || self.nodes[0].kind != EntryKind::Directory
+        {
+            return false;
+        }
+        let free: std::collections::HashSet<_> = self.free.iter().copied().collect();
+        if free.len() != self.free.len() || free.contains(&0) {
+            return false;
+        }
+        if free.iter().any(|id| {
+            self.nodes
+                .get(*id as usize)
+                .is_none_or(|node| node.parent != NONE || node.first_child != NONE)
+        }) {
+            return false;
+        }
+        let mut seen = vec![false; self.nodes.len()];
+        seen[0] = true;
+        let mut pending = vec![0];
+        while let Some(parent) = pending.pop() {
+            let Some(parent_node) = self.nodes.get(parent as usize) else {
+                return false;
+            };
+            let mut child = parent_node.first_child;
+            let mut remaining = self.nodes.len();
+            while child != NONE {
+                if remaining == 0 || free.contains(&child) {
+                    return false;
+                }
+                let Some(node) = self.nodes.get(child as usize) else {
+                    return false;
+                };
+                if node.parent != parent || seen[child as usize] {
+                    return false;
+                }
+                seen[child as usize] = true;
+                pending.push(child);
+                child = node.next_sibling;
+                remaining -= 1;
+            }
+        }
+        seen.iter().filter(|&&reachable| reachable).count() == self.active_len()
+    }
+
     pub fn observed_entry(&self, path: &std::path::Path) -> Option<Entry> {
         let id = self.find(path)?;
         let node = &self.nodes[id as usize];
@@ -168,14 +218,27 @@ impl Index {
     }
 
     /// Reconstruct a relative path only when a directory must be opened.
-    pub fn relative_path(&self, mut id: NodeId) -> PathBuf {
+    /// Reconstruct a path only when the node and its ancestry belong to this
+    /// index and form a bounded chain back to its root. Node IDs are local to
+    /// one index snapshot and must never be carried across replacements.
+    pub fn relative_path(&self, mut id: NodeId) -> Option<PathBuf> {
+        self.nodes.get(id as usize)?;
         let mut parts = Vec::new();
-        while self.nodes[id as usize].parent != NONE {
-            let node = &self.nodes[id as usize];
+        let mut remaining = self.nodes.len();
+        while id != 0 {
+            let node = self.nodes.get(id as usize)?;
+            if remaining == 0 || node.parent == NONE || node.parent == id {
+                return None;
+            }
             parts.push(&node.name);
             id = node.parent;
+            remaining -= 1;
         }
-        parts.into_iter().rev().collect()
+        let root = self.nodes.first()?;
+        if root.parent != NONE {
+            return None;
+        }
+        Some(parts.into_iter().rev().collect())
     }
 
     pub fn memory_usage(&self) -> MemoryUsage {
@@ -362,5 +425,26 @@ mod tests {
                 .identity,
             Some(identity)
         );
+    }
+
+    #[test]
+    fn relative_path_rejects_out_of_range_and_cyclic_ancestry() {
+        let mut index = Index::new("root".into());
+        let child = index.add(0, entry("child", EntryKind::Directory, None, None), true);
+        assert_eq!(index.relative_path(child), Some(PathBuf::from("child")));
+        assert_eq!(index.relative_path(child + 10), None);
+        index.nodes[child as usize].parent = child;
+        assert_eq!(index.relative_path(child), None);
+        assert!(!index.validate_structure());
+    }
+
+    #[test]
+    fn structural_validation_rejects_broken_parent_child_links() {
+        let mut index = Index::new("root".into());
+        let child = index.add(0, entry("child", EntryKind::File, Some(1), Some(1)), true);
+        assert!(index.validate_structure());
+        index.nodes[0].first_child = NONE;
+        assert!(!index.validate_structure());
+        assert_eq!(index.relative_path(child), Some(PathBuf::from("child")));
     }
 }

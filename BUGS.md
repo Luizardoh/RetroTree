@@ -832,6 +832,27 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Criterios de aceptación** — Trazar eventos, foco y tiempos al entrar en Ports durante y después de la carga. Verificar pulsaciones breves, sostenidas y liberación en D-pad y stick, sin desplazamientos adicionales, y validar en XF40H.
 
+### RT-024 — Crash al renderizar nodos del índice detallado de Ports
+
+- **Componente** Analizador / Ports / NodeId / Mapa y Lista
+- **Prioridad** Crítica, bloqueante
+- **Estado** Causa confirmada y corrección en candidata `0.1.0-alpha.6.5.2`; validación Linux ARM64 y física pendiente
+- **Detectado en** `0.1.0-alpha.6.5.1`
+- **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
+- **Commits de referencia de Alpha 6.5.1** `7e515bf`, `c83f212`, `de94866`, `32be289`
+
+**Evidencia física** — Dos crashes con caché antigua y caché regenerada. El primero reportó `Index::relative_path`, longitud `25287`, ID `25288`. El segundo reportó longitud `18769`, ID `18785`. Ambos backtraces continúan por `App::draw`, `gui::run` y `main`. Regenerar la caché no evita la incidencia.
+
+**Causa confirmada** — Los IDs son slots locales de un `Index`. El foco dentro del detalle de Ports procede del índice compuesto (`view_index`), pero dos comprobaciones de marcas en `App::draw` reconstruían la ruta usando `Session.index`, el índice principal agregado. Un ID de un segmento puede exceder la longitud principal o, si cae dentro de ella, señalar otro nodo. Por eso las dos observaciones de límites distintos son compatibles con una mezcla de contextos, no con corrupción necesaria de la caché.
+
+**Riesgo relacionado confirmado en código** — `Browser::Checkpoint` conservaba IDs numéricos de grupos virtuales e historial al cambiar snapshots. Las actualizaciones pueden reciclar slots y la compactación puede renumerarlos. Un ID todavía dentro de rango podría entonces resolver otro elemento. La candidata conserva rutas en checkpoints, vuelve a resolverlas en el nuevo snapshot y descarta foco/grupos que ya no pertenecen al contexto. Los worker snapshots se procesan en secuencia única y se revalidan al aplicarse.
+
+**Corrección candidata** — `App::draw` usa el snapshot activo para marcas y foco. `Index::relative_path` devuelve ausencia ante IDs fuera de rango, cadenas de ancestros inválidas o ciclos. La carga del árbol valida enlaces padre-hijo. Las previsualizaciones destructivas comprueban la estructura completa y verifican que ID y ruta objetivo coincidan. El backend de eliminación y sus comprobaciones de identidad, ubicación y volumen no se relajan.
+
+**Tamaños observados** — En hardware también se reportaron un tamaño temporal menor de `ports` y diferencias inesperadas entre instalaciones. El cruce de IDs explica el crash y estados de selección/foco mal atribuidos, pero no cambia los cálculos de tamaños del índice. Una fixture completa de escaneo, persistencia, reapertura, Smart y detalles verifica tamaños lógicos/físicos, completitud y estructura para dos instalaciones y conserva sus agregados. La discrepancia de tamaños física no se declara resuelta porque no se aportaron valores por ruta ni traza comparativa. Una verificación superficial puede invalidar temporalmente el agregado de una instalación cuya marca cambió mientras se reconstruye esa rama; hace falta una captura que distinga ese estado transitorio de un agregado persistido incorrecto.
+
+**Criterios de aceptación** — Probar navegación normal y Ports en Mapa/Lista, snapshots principales/compuestos, Smart/Manual/Complete, carga/cancelación/error, IDs dentro y fuera de rango tras sustitución, rutas e identidades de borrado, y caché tras cierre/reapertura. Comparar tamaños con `du`/`stat` o equivalente en XF40H antes y después de Smart, incluyendo cada instalación implicada. No promover Alpha 6.5.2 a estabilizada hasta repetir en XF40H.
+
 **Cierre de RT-018–RT-023** — RT-021 y RT-022 tienen correcciones reproducidas en fixtures automatizados, pendientes de validación física. RT-019 tiene mitigación para listas estables con entradas no recorribles, también pendiente de XF40H. RT-018, RT-020 y RT-023 siguen abiertas. Las pruebas automatizadas por sí solas no certifican las incidencias en hardware.
 
 ## Historial de incidencias resueltas

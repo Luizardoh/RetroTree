@@ -1840,6 +1840,145 @@ mod tests {
     }
 
     #[test]
+    fn ports_scan_cache_smart_detail_return_cycle_preserves_sizes_and_tree_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-ports-full-cycle-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        for (install, leaf, size) in [
+            ("GTA3", "data/main.rom", 4096usize),
+            ("pokemonanil", "game/assets.bin", 4000usize),
+        ] {
+            let path = root.join("ports").join(install).join(leaf);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![b'x'; size]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let initial =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        assert!(initial.index.validate_structure());
+        let expected = ["ports/GTA3", "ports/pokemonanil"]
+            .into_iter()
+            .map(|path| {
+                let id = initial.index.find(Path::new(path)).unwrap();
+                let node = &initial.index.nodes()[id as usize];
+                (
+                    PathBuf::from(path),
+                    node.logical,
+                    node.allocated,
+                    node.complete,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected[0].1, 4096);
+        assert_eq!(expected[1].1, 4000);
+        let ports_id = initial.index.find(Path::new("ports")).unwrap();
+        let initial_ports_size = initial.index.nodes()[ports_id as usize].logical;
+        drop(initial);
+
+        let mut reopened =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        assert_eq!(reopened.origin, Origin::Cache);
+        assert!(reopened.index.validate_structure());
+        assert_eq!(
+            reopened.index.nodes()[reopened.index.find(Path::new("ports")).unwrap() as usize]
+                .logical,
+            initial_ports_size
+        );
+        for (path, logical, allocated, complete) in &expected {
+            let id = reopened.index.find(path).unwrap();
+            let node = &reopened.index.nodes()[id as usize];
+            assert_eq!(
+                (node.logical, node.allocated, node.complete),
+                (*logical, *allocated, *complete)
+            );
+        }
+
+        reopened.smart_refresh(&cancel, &progress).unwrap();
+        assert!(reopened.index.validate_structure());
+        let mut browser = crate::browser::Browser::default();
+        let ports_id = reopened.index.find(Path::new("ports")).unwrap();
+        assert!(browser.enter(&reopened.index, crate::treemap::Target::Node(ports_id)));
+        let install_id = reopened.index.find(Path::new("ports/GTA3")).unwrap();
+        browser.focus = Some(crate::treemap::Target::Node(install_id));
+        let install_checkpoint = browser.checkpoint(&reopened.index, None);
+        let gta3_detail = reopened
+            .ports_detail_view(Path::new("ports/GTA3"), true, &cancel, &progress)
+            .unwrap();
+        browser.restore(&reopened.index, install_checkpoint);
+        let install_id = gta3_detail.find(Path::new("ports/GTA3")).unwrap();
+        assert!(browser.enter(&gta3_detail, crate::treemap::Target::Node(install_id)));
+        assert_eq!(browser.location.path, Path::new("ports/GTA3"));
+        let detail_file = gta3_detail
+            .find(Path::new("ports/GTA3/data/main.rom"))
+            .unwrap();
+        assert!(gta3_detail.relative_path(detail_file).is_some());
+        assert!(browser.back());
+        let return_checkpoint = browser.checkpoint(&gta3_detail, None);
+        browser.restore(&reopened.index, return_checkpoint);
+        assert_eq!(browser.location.path, Path::new("ports"));
+        assert!(browser.back());
+        assert!(browser.location.path.as_os_str().is_empty());
+
+        for (path, logical, allocated, complete) in &expected {
+            let id = reopened.index.find(path).unwrap();
+            let node = &reopened.index.nodes()[id as usize];
+            assert_eq!(
+                (node.logical, node.allocated, node.complete),
+                (*logical, *allocated, *complete)
+            );
+            let detail = reopened
+                .ports_detail_view(path, true, &cancel, &progress)
+                .unwrap();
+            assert!(detail.validate_structure());
+            assert!(
+                detail
+                    .find(&path.join(if path.ends_with("GTA3") {
+                        "data/main.rom"
+                    } else {
+                        "game/assets.bin"
+                    }))
+                    .is_some()
+            );
+            let detail_root = detail.find(path).unwrap();
+            assert_eq!(detail.nodes()[detail_root as usize].logical, *logical);
+            let global_id = reopened.index.find(path).unwrap();
+            assert_eq!(reopened.index.nodes()[global_id as usize].logical, *logical);
+        }
+        let before_return = reopened.index.nodes()
+            [reopened.index.find(Path::new("ports")).unwrap() as usize]
+            .logical;
+        drop(reopened);
+
+        let final_open =
+            open_with_options(&root, &cache_path, false, true, &cancel, &progress).unwrap();
+        assert!(final_open.index.validate_structure());
+        assert_eq!(
+            final_open.index.nodes()[final_open.index.find(Path::new("ports")).unwrap() as usize]
+                .logical,
+            before_return
+        );
+        for (path, logical, allocated, complete) in expected {
+            let id = final_open.index.find(&path).unwrap();
+            let node = &final_open.index.nodes()[id as usize];
+            assert_eq!(
+                (node.logical, node.allocated, node.complete),
+                (logical, allocated, complete)
+            );
+            assert!(final_open.index.relative_path(id).as_deref() == Some(path.as_path()));
+        }
+        drop(final_open);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn corrupt_secondary_ports_segment_falls_back_to_a_fresh_detail_scan() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2218,7 +2357,7 @@ mod tests {
         // still be reconciled when their immediate listings are unchanged.
         let adapter = storage::open_root(&root).unwrap();
         for id in 1..session.index.nodes.len() {
-            let path = session.index.relative_path(id as u32);
+            let path = session.index.relative_path(id as u32).unwrap();
             if session.index.nodes[id].kind == storage::EntryKind::Directory {
                 let parent = path.parent().unwrap_or_else(|| Path::new(""));
                 let name = path.file_name().unwrap();

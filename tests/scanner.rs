@@ -135,14 +135,9 @@ fn depth_limit_preserves_known_sizes_and_marks_ancestors() {
     assert_eq!(result.status, ScanStatus::Partial);
     assert_eq!(result.index.nodes()[0].logical, 9);
     assert!(!result.index.nodes()[0].complete);
-    assert!(
-        result
-            .index
-            .nodes()
-            .iter()
-            .enumerate()
-            .any(|(id, _)| { result.index.relative_path(id as u32) == Path::new("a").join("b") })
-    );
+    assert!(result.index.nodes().iter().enumerate().any(|(id, _)| {
+        result.index.relative_path(id as u32) == Some(Path::new("a").join("b"))
+    }));
 }
 
 struct Mock {

@@ -85,8 +85,10 @@ pub(crate) fn installation_paths(index: &Index) -> Vec<PathBuf> {
 fn collect_installations(index: &Index, ports_id: NodeId, output: &mut Vec<PathBuf>) {
     let mut child = index.nodes()[ports_id as usize].first_child;
     while child != u32::MAX {
-        if index.nodes()[child as usize].kind == crate::storage::EntryKind::Directory {
-            output.push(index.relative_path(child));
+        if index.nodes()[child as usize].kind == crate::storage::EntryKind::Directory
+            && let Some(path) = index.relative_path(child)
+        {
+            output.push(path);
         }
         child = index.nodes()[child as usize].next_sibling;
     }
