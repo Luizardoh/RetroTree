@@ -6,15 +6,20 @@ Alpha builds are experimental and do not constitute the first official public Be
 
 ## [Unreleased]
 
-### Added
-- Compact the cache on the existing worker after persistent index changes and before a normal exit, while keeping navigation available during background compaction.
-- Trace compaction triggers, duration, cache sizes, consolidated records, results, and skip reasons through the existing startup diagnostics.
-
 ### Fixed
 - Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.
 - Add explicit analyzer, Manager, ABI, dependency, version, checksum, and archive diagnostics to the Experimental ROCKNIX ARM64 workflow.
 - Derive release analyzer expectations from the selected tag and experimental expectations from Cargo, then verify Cargo, executable, and distribution versions without coupling the Manager version to the analyzer.
 - Validate the actual nested offline Manager package receipt and both online/offline archive layouts, including the embedded analyzer package checksum.
+
+## [0.1.0-alpha.6.5.3] - Experimental candidate, not published
+
+### Added
+- Compact the cache on the existing worker after persistent index changes and before a normal exit, while keeping navigation available during background compaction.
+- Extend `RETROTREE_SMART_TRACE=1` with Ports aggregate sizes, completion and generation transitions, metadata differences, reconciliation queue/completion, snapshot publication, cache recovery and persistence, and compaction results.
+
+### Known issues
+- The reported zero-byte aggregate and recurrent large-scale incomplete-branch recoveries remain open. Diagnostic tracing is intended to capture physical evidence. Automatic compaction is not a confirmed correction for either issue.
 
 ## [0.1.0-alpha.6.5.2] - Candidate, not published
 

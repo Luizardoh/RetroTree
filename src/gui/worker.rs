@@ -1,4 +1,4 @@
-use retrotree::filesystem::cache::{self, Session};
+use retrotree::filesystem::cache::{self, Session, SmartCheckReason};
 use retrotree::filesystem::scanner::ScanProgress;
 use retrotree::storage::{self, DeleteTarget};
 use std::collections::HashSet;
@@ -231,14 +231,38 @@ impl Worker {
                     }
                     Job::SmartRefresh => {
                         retrotree::startup_trace::event("smart_worker_started", "");
+                        cache::smart_trace_event("worker_started", "job=smart_refresh");
                         let mut last_publish = std::time::Instant::now();
-                        let mut publish = |index, path, _reason| {
-                            if last_publish.elapsed() < std::time::Duration::from_millis(100) {
-                                return;
-                            }
-                            last_publish = std::time::Instant::now();
-                            let _ = snapshot_tx.try_send(IndexSnapshot { index, path });
-                        };
+                        let mut publish =
+                            |index: Arc<retrotree::filesystem::index::Index>,
+                             path: PathBuf,
+                             reason: SmartCheckReason| {
+                                if last_publish.elapsed() < std::time::Duration::from_millis(100) {
+                                    cache::smart_trace_event(
+                                        "snapshot_throttled",
+                                        format_args!(
+                                            "path={} reason={}",
+                                            path.display(),
+                                            reason.label()
+                                        ),
+                                    );
+                                    return;
+                                }
+                                last_publish = std::time::Instant::now();
+                                if snapshot_tx
+                                    .try_send(IndexSnapshot {
+                                        index: Arc::clone(&index),
+                                        path: path.clone(),
+                                    })
+                                    .is_ok()
+                                {
+                                    cache::smart_trace_snapshot(
+                                        "snapshot_published",
+                                        &path,
+                                        &index,
+                                    );
+                                }
+                            };
                         smart_stats = Some(
                             session
                                 .as_mut()
@@ -353,10 +377,47 @@ impl Worker {
                             }
                         }
                     }
-                    Job::Compact => session
-                        .as_mut()
-                        .ok_or_else(|| std::io::Error::other("sin índice"))?
-                        .compact(&c)?,
+                    Job::Compact => {
+                        let active = session
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("sin índice"))?;
+                        let diagnostics = active.cache_diagnostics();
+                        let started = std::time::Instant::now();
+                        let previous_bytes = active.disk_bytes;
+                        cache::smart_trace_event(
+                            "cache_compaction_started",
+                            format_args!(
+                                "trigger=manual base_bytes={} journal_bytes={} records={}",
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records
+                            ),
+                        );
+                        if let Err(error) = active.compact(&c) {
+                            cache::smart_trace_event(
+                                "cache_compaction_finished",
+                                format_args!(
+                                    "trigger=manual result=failed duration_ms={} previous_bytes={} error={error}",
+                                    started.elapsed().as_millis(),
+                                    previous_bytes
+                                ),
+                            );
+                            return Err(error);
+                        }
+                        let diagnostics = active.cache_diagnostics();
+                        cache::smart_trace_event(
+                            "cache_compaction_finished",
+                            format_args!(
+                                "trigger=manual result=complete duration_ms={} previous_bytes={} current_bytes={} base_bytes={} journal_bytes={} records={}",
+                                started.elapsed().as_millis(),
+                                previous_bytes,
+                                active.disk_bytes,
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records
+                            ),
+                        );
+                    }
                     Job::AutoCompact(trigger) => {
                         let active = session
                             .as_mut()
@@ -379,6 +440,16 @@ impl Worker {
                                 previous_nodes
                             ),
                         );
+                        cache::smart_trace_event(
+                            "cache_compaction_started",
+                            format_args!(
+                                "trigger=automatic:{} base_bytes={} journal_bytes={} records={}",
+                                trigger.label(),
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records
+                            ),
+                        );
                         if let Err(error) = active.compact(&c) {
                             retrotree::startup_trace::event(
                                 "automatic_cache_compaction_finished",
@@ -387,6 +458,16 @@ impl Worker {
                                     started.elapsed().as_millis(),
                                     previous_bytes,
                                     previous_nodes,
+                                    previous_records
+                                ),
+                            );
+                            cache::smart_trace_event(
+                                "cache_compaction_finished",
+                                format_args!(
+                                    "trigger=automatic:{} result=failed duration_ms={} previous_bytes={} consolidated_records={} error={error}",
+                                    trigger.label(),
+                                    started.elapsed().as_millis(),
+                                    previous_bytes,
                                     previous_records
                                 ),
                             );
@@ -403,6 +484,20 @@ impl Worker {
                                 active.index.subtree_entries(0),
                                 previous_records,
                                 diagnostics.last_compaction
+                            ),
+                        );
+                        cache::smart_trace_event(
+                            "cache_compaction_finished",
+                            format_args!(
+                                "trigger=automatic:{} result=complete duration_ms={} previous_bytes={} current_bytes={} consolidated_records={} base_bytes={} journal_bytes={} records={}",
+                                trigger.label(),
+                                started.elapsed().as_millis(),
+                                previous_bytes,
+                                active.disk_bytes,
+                                previous_records,
+                                diagnostics.base_bytes,
+                                diagnostics.journal_bytes,
+                                diagnostics.records
                             ),
                         );
                         retrotree::startup_trace::event(
@@ -431,6 +526,18 @@ impl Worker {
                 }
                 Ok(())
             })();
+            if job_name == "smart_refresh" {
+                match &result {
+                    Ok(()) => cache::smart_trace_event(
+                        "worker_finished",
+                        "job=smart_refresh result=complete",
+                    ),
+                    Err(error) => cache::smart_trace_event(
+                        "worker_finished",
+                        format_args!("job=smart_refresh result=failed error={error}"),
+                    ),
+                }
+            }
             let error = result.err().map(|e| e.to_string());
             if error.is_some() && session.is_some() {
                 // An update can fail after changing RAM. Reload the last valid persisted state.

@@ -13,13 +13,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_DISK: u64 = 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 10_000;
+static SMART_TRACE_ENABLED: OnceLock<bool> = OnceLock::new();
 
 fn now() -> u64 {
     SystemTime::now()
@@ -235,6 +236,14 @@ impl Session {
         publish: &mut dyn FnMut(Arc<Index>, PathBuf, SmartCheckReason),
     ) -> io::Result<SmartRefreshStats> {
         let mut stats = SmartRefreshStats::default();
+        smart_trace_event(
+            "refresh_started",
+            format_args!(
+                "deep_ports={} root={}",
+                self.deep_ports,
+                self.scope.logical_root.display()
+            ),
+        );
         let mut pending = vec![(PathBuf::new(), false)];
         let mut visited = std::collections::HashSet::new();
         while let Some((path, recursive_new)) = pending.pop() {
@@ -250,6 +259,15 @@ impl Session {
             } else {
                 SmartCheckReason::SurfaceCheck
             };
+            smart_trace_event(
+                "reconciliation_started",
+                format_args!(
+                    "path={} recursive_new={} reason={}",
+                    path.display(),
+                    recursive_new,
+                    initial_reason.label()
+                ),
+            );
             {
                 let mut current = progress.lock().unwrap_or_else(|e| e.into_inner());
                 current.current_directory = path.clone();
@@ -264,8 +282,20 @@ impl Session {
                 continue;
             }
             if recursive_new {
+                let aggregate_before = aggregate_trace_states(&self.index, &path);
                 let before = self.written_bytes;
                 self.update(&path, true, cancel, progress)?;
+                let aggregate_after = aggregate_trace_states(&self.index, &path);
+                trace_aggregate_transition(&path, &aggregate_before, &aggregate_after);
+                trace_aggregate_states("snapshot_ready", &path, &aggregate_after);
+                smart_trace_event(
+                    "snapshot_published",
+                    format_args!(
+                        "path={} reason={}",
+                        path.display(),
+                        SmartCheckReason::NewDirectory.label()
+                    ),
+                );
                 publish(
                     Arc::clone(&self.index),
                     path.clone(),
@@ -288,6 +318,17 @@ impl Session {
                     SmartCheckReason::NewDirectory,
                 );
                 smart_trace(&path, SmartCheckReason::NewDirectory, check_started);
+                smart_trace_event(
+                    "reconciliation_finished",
+                    format_args!(
+                        "path={} result=complete reason={} directories_checked={} entries_checked={} written_bytes={}",
+                        path.display(),
+                        SmartCheckReason::NewDirectory.label(),
+                        stats.directories_checked,
+                        stats.entries_checked,
+                        stats.written_bytes
+                    ),
+                );
                 continue;
             }
             let was_incomplete = self
@@ -342,6 +383,12 @@ impl Session {
                         SmartCheckReason::IncompleteRecovery
                     };
                     publish(Arc::clone(&self.index), path.clone(), reason);
+                    let state = aggregate_trace_states(&self.index, &path);
+                    trace_aggregate_states("snapshot_ready", &path, &state);
+                    smart_trace_event(
+                        "snapshot_published",
+                        format_args!("path={} reason={}", path.display(), reason.label()),
+                    );
                     self.publish_smart_progress(progress, &stats, &path, reason);
                     smart_trace(&path, reason, check_started);
                     for entry in &current {
@@ -352,10 +399,29 @@ impl Session {
                                 .find(&child)
                                 .is_some_and(|id| !self.index.nodes()[id as usize].complete)
                             {
+                                smart_trace_event(
+                                    "reconciliation_enqueued",
+                                    format_args!(
+                                        "path={} reason={}",
+                                        child.display(),
+                                        reason.label()
+                                    ),
+                                );
                                 pending.push((child, false));
                             }
                         }
                     }
+                    smart_trace_event(
+                        "reconciliation_finished",
+                        format_args!(
+                            "path={} result=checked reason={} directories_checked={} entries_checked={} written_bytes={}",
+                            path.display(),
+                            reason.label(),
+                            stats.directories_checked,
+                            stats.entries_checked,
+                            stats.written_bytes
+                        ),
+                    );
                 } else {
                     self.publish_smart_progress(
                         progress,
@@ -364,6 +430,16 @@ impl Session {
                         SmartCheckReason::SurfaceCheck,
                     );
                     smart_trace(&path, SmartCheckReason::SurfaceCheck, check_started);
+                    smart_trace_event(
+                        "reconciliation_finished",
+                        format_args!(
+                            "path={} result=unchanged reason={} directories_checked={} entries_checked={}",
+                            path.display(),
+                            SmartCheckReason::SurfaceCheck.label(),
+                            stats.directories_checked,
+                            stats.entries_checked
+                        ),
+                    );
                 }
                 continue;
             }
@@ -372,6 +448,11 @@ impl Session {
                 .unwrap_or_else(|e| e.into_inner())
                 .current_reason = SmartCheckReason::ObservableChange.label().into();
             let old_by_name: HashMap<_, _> = old.iter().map(|entry| (&entry.name, entry)).collect();
+            let metadata_fields = if smart_trace_enabled() {
+                smart_metadata_fields(&old, &current)
+            } else {
+                String::new()
+            };
             let mut changed_dirs = Vec::new();
             let mut new_dirs = Vec::new();
             for entry in &current {
@@ -393,12 +474,32 @@ impl Session {
                     _ => {}
                 }
             }
+            let aggregate_before = aggregate_trace_states(&self.index, &path);
+            smart_trace_event(
+                "observable_change_detected",
+                format_args!(
+                    "path={} metadata_fields={}",
+                    path.display(),
+                    metadata_fields
+                ),
+            );
             let before = self.written_bytes;
             self.update(&path, false, cancel, progress)?;
+            let aggregate_after = aggregate_trace_states(&self.index, &path);
+            trace_aggregate_transition(&path, &aggregate_before, &aggregate_after);
             publish(
                 Arc::clone(&self.index),
                 path.clone(),
                 SmartCheckReason::ObservableChange,
+            );
+            trace_aggregate_states("snapshot_ready", &path, &aggregate_after);
+            smart_trace_event(
+                "snapshot_published",
+                format_args!(
+                    "path={} reason={}",
+                    path.display(),
+                    SmartCheckReason::ObservableChange.label()
+                ),
             );
             stats.written_bytes = stats
                 .written_bytes
@@ -419,17 +520,65 @@ impl Session {
                         .find(&child)
                         .is_some_and(|id| !self.index.nodes()[id as usize].complete)
                     {
+                        smart_trace_event(
+                            "reconciliation_enqueued",
+                            format_args!(
+                                "path={} reason={}",
+                                child.display(),
+                                SmartCheckReason::IncompleteRecovery.label()
+                            ),
+                        );
                         pending.push((child, false));
                     }
                 }
             }
             for child in new_dirs {
+                smart_trace_event(
+                    "reconciliation_enqueued",
+                    format_args!(
+                        "path={} reason={}",
+                        child.display(),
+                        SmartCheckReason::NewDirectory.label()
+                    ),
+                );
                 pending.push((child, true));
             }
             for child in changed_dirs {
+                smart_trace_event(
+                    "reconciliation_enqueued",
+                    format_args!(
+                        "path={} reason={}",
+                        child.display(),
+                        SmartCheckReason::ObservableChange.label()
+                    ),
+                );
                 pending.push((child, false));
             }
+            smart_trace_event(
+                "reconciliation_finished",
+                format_args!(
+                    "path={} result=updated reason={} directories_checked={} entries_checked={} written_bytes={}",
+                    path.display(),
+                    SmartCheckReason::ObservableChange.label(),
+                    stats.directories_checked,
+                    stats.entries_checked,
+                    stats.written_bytes
+                ),
+            );
         }
+        let final_aggregates = aggregate_trace_states(&self.index, Path::new(""));
+        trace_aggregate_states("smart_final_snapshot", Path::new(""), &final_aggregates);
+        smart_trace_event(
+            "refresh_finished",
+            format_args!(
+                "result=complete directories_checked={} entries_checked={} directories_changed={} written_bytes={} aggregate_count={}",
+                stats.directories_checked,
+                stats.entries_checked,
+                stats.directories_changed,
+                stats.written_bytes,
+                final_aggregates.len()
+            ),
+        );
         Ok(stats)
     }
 
@@ -509,6 +658,15 @@ impl Session {
                 "la ruta no es una instalación inmediata de Ports",
             ));
         }
+        smart_trace_event(
+            "ports_detail_started",
+            format_args!(
+                "installation={} verify_surface={} deep_ports={}",
+                path.display(),
+                verify_surface,
+                self.deep_ports
+            ),
+        );
         ports::trace(
             path,
             if verify_surface {
@@ -541,7 +699,23 @@ impl Session {
         // change does not necessarily update the installation directory stamp,
         // so the secondary cache alone cannot prove freshness here.
         let mut detailed = if self.deep_ports && !verify_surface {
-            ports::load_segment(cache_directory, &self.scope, path, expected, cancel)?
+            let loaded = ports::load_segment(cache_directory, &self.scope, path, expected, cancel)?;
+            smart_trace_event(
+                "ports_segment_recovery",
+                format_args!(
+                    "installation={} result={} identity={:?} modified_ns={:?} generation={}",
+                    path.display(),
+                    if loaded.is_some() {
+                        "loaded"
+                    } else {
+                        "unavailable_or_stale"
+                    },
+                    expected.identity,
+                    expected.modified_ns,
+                    expected.generation
+                ),
+            );
+            loaded
         } else {
             None
         };
@@ -589,12 +763,34 @@ impl Session {
                     },
                     cancel,
                 )?;
+                smart_trace_event(
+                    "ports_segment_persisted",
+                    format_args!(
+                        "installation={} identity={:?} modified_ns={:?} generation={}",
+                        path.display(),
+                        detailed.as_ref().unwrap().nodes()[0].identity,
+                        detailed.as_ref().unwrap().nodes()[0].modified_ns,
+                        generation
+                    ),
+                );
             }
             self.persist_ports_aggregate(path, detailed.as_ref().unwrap(), generation, cancel)?;
         }
         let detailed = detailed.expect("detail index was loaded or scanned");
         let mut composite = self.index.as_ref().clone();
         composite.replace_branch(path, &detailed, now(), codec::MAX_NODES)?;
+        let detail_root = composite.find(path);
+        smart_trace_event(
+            "ports_detail_finished",
+            format_args!(
+                "installation={} result=complete logical={} allocated={:?} complete={} generation={:?}",
+                path.display(),
+                detail_root.map_or(0, |id| composite.nodes()[id as usize].logical),
+                detail_root.and_then(|id| composite.nodes()[id as usize].allocated),
+                detail_root.is_some_and(|id| composite.nodes()[id as usize].complete),
+                detail_root.and_then(|id| composite.nodes()[id as usize].aggregate_generation)
+            ),
+        );
         Ok(Arc::new(composite))
     }
 
@@ -611,6 +807,7 @@ impl Session {
         let at = now();
         let mut aggregate = detailed.clone();
         aggregate.aggregate_directory(Path::new(""), generation)?;
+        let aggregate_before = aggregate_trace_states(&self.index, path);
         let mut data = vec![2];
         codec::put_u64(&mut data, (self.records + 1) as u64);
         codec::put_u64(&mut data, at);
@@ -625,6 +822,8 @@ impl Session {
             at,
             codec::MAX_NODES,
         )?;
+        let aggregate_after = aggregate_trace_states(&self.index, path);
+        trace_aggregate_transition(path, &aggregate_before, &aggregate_after);
         self.changes = changes;
         self.consulted = detailed.nodes().len() as u64;
         self.last_verified = Some(at);
@@ -641,6 +840,20 @@ impl Session {
             self.written_bytes = bytes;
             self.records += 1;
             self.recovered_tail = false;
+            trace_aggregate_states("aggregate_persisted", path, &aggregate_after);
+            smart_trace_event(
+                "ports_aggregate_persisted",
+                format_args!(
+                    "installation={} logical={} allocated={:?} complete={} generation={} journal_bytes={} records={}",
+                    path.display(),
+                    aggregate.nodes()[0].logical,
+                    aggregate.nodes()[0].allocated,
+                    aggregate.nodes()[0].complete,
+                    generation,
+                    self.journal_bytes,
+                    self.records
+                ),
+            );
         }
         Ok(())
     }
@@ -730,13 +943,213 @@ impl Session {
     }
 }
 
+fn smart_trace_enabled() -> bool {
+    *SMART_TRACE_ENABLED.get_or_init(|| std::env::var_os("RETROTREE_SMART_TRACE").is_some())
+}
+
+/// Emit an opt-in Smart/cache diagnostic. The environment is checked once so
+/// disabled tracing adds no per-directory formatting or allocation work.
+pub fn smart_trace_event(stage: &str, detail: impl std::fmt::Display) {
+    if smart_trace_enabled() {
+        eprintln!("RETROTREE_SMART_TRACE stage={stage} {detail}");
+    }
+}
+
+pub fn smart_trace_snapshot(stage: &str, path: &Path, index: &Index) {
+    let states = aggregate_trace_states(index, path);
+    trace_aggregate_states(stage, path, &states);
+    smart_trace_event(stage, format_args!("path={}", path.display()));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SmartAggregateTraceState {
+    complete: bool,
+    own_complete: bool,
+    logical: u64,
+    allocated: Option<u64>,
+    generation: Option<u64>,
+}
+
+fn aggregate_trace_states(
+    index: &Index,
+    changed_path: &Path,
+) -> Vec<(PathBuf, SmartAggregateTraceState)> {
+    if !smart_trace_enabled() {
+        return Vec::new();
+    }
+    index
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| {
+            let path = index.relative_path(id as u32)?;
+            if !ports::is_installation_path(&path)
+                || !(changed_path.as_os_str().is_empty()
+                    || path.starts_with(changed_path)
+                    || changed_path.starts_with(&path))
+            {
+                return None;
+            }
+            Some((
+                path,
+                SmartAggregateTraceState {
+                    complete: node.complete,
+                    own_complete: node.own_complete,
+                    logical: node.logical,
+                    allocated: node.allocated,
+                    generation: node.aggregate_generation,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn trace_aggregate_states(
+    stage: &str,
+    trigger: &Path,
+    states: &[(PathBuf, SmartAggregateTraceState)],
+) {
+    for (path, state) in states {
+        smart_trace_event(
+            stage,
+            format_args!(
+                "trigger={} installation={} complete={} own_complete={} logical={} allocated={:?} generation={:?}",
+                trigger.display(),
+                path.display(),
+                state.complete,
+                state.own_complete,
+                state.logical,
+                state.allocated,
+                state.generation
+            ),
+        );
+    }
+}
+
+fn trace_aggregate_transition(
+    trigger: &Path,
+    before: &[(PathBuf, SmartAggregateTraceState)],
+    after: &[(PathBuf, SmartAggregateTraceState)],
+) {
+    if !smart_trace_enabled() {
+        return;
+    }
+    for (path, previous) in before {
+        let current = after
+            .iter()
+            .find(|(current_path, _)| current_path == path)
+            .map(|(_, state)| *state);
+        if current == Some(*previous) {
+            continue;
+        }
+        smart_trace_event(
+            "aggregate_transition",
+            format_args!(
+                "trigger={} installation={} before_complete={} before_own_complete={} before_logical={} before_allocated={:?} before_generation={:?} after={:?}",
+                trigger.display(),
+                path.display(),
+                previous.complete,
+                previous.own_complete,
+                previous.logical,
+                previous.allocated,
+                previous.generation,
+                current
+            ),
+        );
+        if previous.generation.is_some() && current.is_some_and(|state| state.generation.is_none())
+        {
+            smart_trace_event(
+                "aggregate_invalidated",
+                format_args!(
+                    "trigger={} installation={} previous_logical={} previous_allocated={:?} previous_generation={:?} current={:?}",
+                    trigger.display(),
+                    path.display(),
+                    previous.logical,
+                    previous.allocated,
+                    previous.generation,
+                    current
+                ),
+            );
+        }
+    }
+    trace_aggregate_states("aggregate_after_update", trigger, after);
+}
+
+fn smart_metadata_fields(before: &[Entry], after: &[Entry]) -> String {
+    let old: HashMap<_, _> = before.iter().map(|entry| (&entry.name, entry)).collect();
+    let new: HashMap<_, _> = after.iter().map(|entry| (&entry.name, entry)).collect();
+    let mut changes = Vec::new();
+    for entry in after {
+        match old.get(&entry.name) {
+            None => changes.push(format!("{}:added", entry.name.to_string_lossy())),
+            Some(previous) => {
+                let mut fields = Vec::new();
+                if previous.kind != entry.kind {
+                    fields.push(format!("kind={:?}->{:?}", previous.kind, entry.kind));
+                }
+                if previous.identity != entry.identity {
+                    fields.push(format!(
+                        "identity={:?}->{:?}",
+                        previous.identity, entry.identity
+                    ));
+                }
+                if previous.modified_ns != entry.modified_ns {
+                    fields.push(format!(
+                        "modified_ns={:?}->{:?}",
+                        previous.modified_ns, entry.modified_ns
+                    ));
+                }
+                if previous.logical != entry.logical {
+                    fields.push(format!(
+                        "logical={:?}->{:?}",
+                        previous.logical, entry.logical
+                    ));
+                }
+                if previous.allocated != entry.allocated {
+                    fields.push(format!(
+                        "allocated={:?}->{:?}",
+                        previous.allocated, entry.allocated
+                    ));
+                }
+                if previous.links != entry.links {
+                    fields.push(format!("links={:?}->{:?}", previous.links, entry.links));
+                }
+                if !fields.is_empty() {
+                    changes.push(format!(
+                        "{}:{}",
+                        entry.name.to_string_lossy(),
+                        fields.join("+")
+                    ));
+                }
+            }
+        }
+    }
+    for entry in before {
+        if !new.contains_key(&entry.name) {
+            changes.push(format!("{}:removed", entry.name.to_string_lossy()));
+        }
+    }
+    let omitted = changes.len().saturating_sub(32);
+    changes.truncate(32);
+    if changes.is_empty() {
+        "none".into()
+    } else if omitted == 0 {
+        changes.join(",")
+    } else {
+        format!("{},omitted={omitted}", changes.join(","))
+    }
+}
+
 fn smart_trace(path: &Path, reason: SmartCheckReason, started: Instant) {
-    if std::env::var_os("RETROTREE_SMART_TRACE").is_some() {
-        eprintln!(
-            "RETROTREE_SMART_TRACE path={} reason={} duration_ms={}",
-            path.display(),
-            reason.label(),
-            started.elapsed().as_millis()
+    if smart_trace_enabled() {
+        smart_trace_event(
+            "directory_checked",
+            format_args!(
+                "path={} reason={} duration_ms={}",
+                path.display(),
+                reason.label(),
+                started.elapsed().as_millis()
+            ),
         );
     }
 }
@@ -941,6 +1354,7 @@ pub fn open_with_options(
         if result.status == ScanStatus::Complete {
             let installations = ports::installation_paths(&index);
             for installation in &installations {
+                let aggregate_before = aggregate_trace_states(&index, installation);
                 let id = index
                     .find(installation)
                     .ok_or_else(|| io::Error::other("instalación Ports desapareció del escaneo"))?;
@@ -960,8 +1374,21 @@ pub fn open_with_options(
                         },
                         cancel,
                     )?;
+                    smart_trace_event(
+                        "ports_segment_persisted",
+                        format_args!(
+                            "installation={} identity={:?} modified_ns={:?} generation={}",
+                            installation.display(),
+                            node.identity,
+                            node.modified_ns,
+                            generation
+                        ),
+                    );
                 }
                 index.aggregate_directory(installation, generation)?;
+                let aggregate_after = aggregate_trace_states(&index, installation);
+                trace_aggregate_transition(installation, &aggregate_before, &aggregate_after);
+                trace_aggregate_states("aggregate_computed", installation, &aggregate_after);
             }
             index.compact_storage();
             index.mark_verified(at);
@@ -975,6 +1402,17 @@ pub fn open_with_options(
         let save_start = Instant::now();
         let data = header(&scope, &index, full, full, &issues, cancel)?;
         let bytes = save_base(&path, &data, cancel)?;
+        let persisted_aggregates = aggregate_trace_states(&index, Path::new(""));
+        trace_aggregate_states("aggregates_persisted", Path::new(""), &persisted_aggregates);
+        smart_trace_event(
+            "cache_base_persisted",
+            format_args!(
+                "origin=scan bytes={} aggregate_count={} deep_ports={}",
+                bytes,
+                persisted_aggregates.len(),
+                deep_ports
+            ),
+        );
         if result.status == ScanStatus::Complete {
             let keep: std::collections::HashSet<_> = if deep_ports {
                 ports::installation_paths(&index).into_iter().collect()
@@ -1070,6 +1508,7 @@ pub fn open_with_options(
             index.nodes().len()
         ),
     );
+    let aggregates_before_replay = aggregate_trace_states(&index, Path::new(""));
     let mut end = 12 + base_bytes;
     let mut records = 0;
     let mut verified = base_verified;
@@ -1183,6 +1622,28 @@ pub fn open_with_options(
             "duration_us={} records={records} journal_bytes={} recovered_tail={recovered}",
             journal_replay_us,
             disk_bytes.saturating_sub(12 + base_bytes)
+        ),
+    );
+    let aggregates_after_replay = aggregate_trace_states(&index, Path::new(""));
+    trace_aggregate_transition(
+        Path::new(""),
+        &aggregates_before_replay,
+        &aggregates_after_replay,
+    );
+    trace_aggregate_states(
+        "aggregates_recovered",
+        Path::new(""),
+        &aggregates_after_replay,
+    );
+    smart_trace_event(
+        "cache_recovery_finished",
+        format_args!(
+            "base_bytes={} journal_bytes={} records={} recovered_tail={} aggregate_count={}",
+            base_storage_bytes,
+            disk_bytes.saturating_sub(base_storage_bytes),
+            records,
+            recovered,
+            aggregates_after_replay.len()
         ),
     );
     Ok(Session {
@@ -1460,6 +1921,13 @@ impl Session {
                     },
                     cancel,
                 )?;
+                smart_trace_event(
+                    "ports_segment_persisted",
+                    format_args!(
+                        "installation={} identity={identity:?} modified_ns={modified_ns:?} generation={generation}",
+                        path.display()
+                    ),
+                );
             }
             branch.aggregate_directory(Path::new(""), generation)?;
         }
@@ -1474,11 +1942,14 @@ impl Session {
         }
         // Validate on the live index before appending. Any write failure invalidates
         // the session, which the caller must discard.
+        let aggregate_before = aggregate_trace_states(&self.index, path);
         let mut changes = if let Some(tree) = tree {
             Arc::make_mut(&mut self.index).replace_branch(path, &tree, at, codec::MAX_NODES)?
         } else {
             Arc::make_mut(&mut self.index).refresh_listing(path, &entries, at, codec::MAX_NODES)?
         };
+        let aggregate_after = aggregate_trace_states(&self.index, path);
+        trace_aggregate_transition(path, &aggregate_before, &aggregate_after);
         if let Some(id) = self.index.find(path)
             && self.index.nodes()[id as usize]
                 .aggregate_generation
@@ -1509,6 +1980,22 @@ impl Session {
             self.written_bytes = bytes;
             self.records += 1;
             self.recovered_tail = false;
+            trace_aggregate_states("aggregate_journal_persisted", path, &aggregate_after);
+            smart_trace_event(
+                "index_update_persisted",
+                format_args!(
+                    "path={} recursive={} journal_bytes={} records={} changes_added={} changes_removed={} changes_modified={}",
+                    path.display(),
+                    recursive,
+                    self.journal_bytes,
+                    self.records,
+                    changes.added,
+                    changes.removed,
+                    changes.modified
+                ),
+            );
+        } else {
+            trace_aggregate_states("aggregate_memory_updated", path, &aggregate_after);
         }
         if path == Path::new("")
             || self.index.find(path).is_some_and(|id| {
@@ -1544,6 +2031,25 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_trace_metadata_fields_identify_the_observable_change() {
+        let before = Entry {
+            name: "game".into(),
+            kind: storage::EntryKind::Directory,
+            logical: Some(0),
+            allocated: Some(0),
+            identity: Some(storage::FileIdentity { volume: 1, file: 2 }),
+            links: None,
+            modified_ns: Some(10),
+        };
+        let after = Entry {
+            modified_ns: Some(11),
+            ..before.clone()
+        };
+        let fields = smart_metadata_fields(&[before], &[after]);
+        assert_eq!(fields, "game:modified_ns=Some(10)->Some(11)");
+    }
 
     #[test]
     fn stable_boundary_and_unknown_entries_are_not_retried_as_mutable_listings() {

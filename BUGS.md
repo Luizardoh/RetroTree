@@ -730,16 +730,18 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Índice / Agregados / Mapa y Lista
 - **Prioridad** Crítica, propuesta
-- **Estado** En investigación
+- **Estado** Abierto; Alpha 6.5.3 añade instrumentación de diagnóstico, sin corrección funcional del agregado
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.3`
 
-**Observado y reproducción** — Tras completar un escaneo profundo inicial, entrar en Ports muestra tamaños incorrectos en algunas instalaciones. Al volver al directorio principal, numerosos directorios muestran tamaños incorrectos. La secuencia se informó en hardware; faltan valores esperados y observados por nodo.
+**Observado y reproducción** — En XF40H, con Deep Ports OFF, una instalación ficticia con subdirectorios de 4 y 8 MiB se detectó mediante Smart. Después de añadir un archivo directo de 16 MiB, Lista mostró 0 B y la instalación no aparecía en Mapa. Al entrar, mostró 16 MiB y los subdirectorios 0 B; al navegar por estos, el agregado llegó a 28 MiB. El total físico informado fue 29056 KiB. No se midió el agregado justo después de la primera detección de 12 MiB. Con Deep Ports ON, el total de 28 MiB apareció sin navegar.
 
 **Esperado** — Explorar y regresar conserva los tamaños lógicos y físicos del índice, sin alterar agregados ajenos.
 
-**Hipótesis pendientes** — Corrupción del índice en memoria, propagación incorrecta de agregados o representación visual. Ninguna causa está confirmada. Comparar con RT-019 y RT-021.
+**Hallazgo de fixtures** — Si los sellos de `/roms` y `/roms/ports` cambiaron, Smart llegó a la instalación, publicó transitoriamente 16 MiB incompletos y reconcilió sus dos subdirectorios hasta 28 MiB completos. Si solo cambió un archivo dentro de la instalación y los antecesores conservaron sus sellos, Smart comprobó solo la raíz, mantuvo el agregado cacheado de 12 MiB y no escribió journal. Abrir la instalación detectó luego el cambio y el detalle llegó a 28 MiB. Esto demuestra un límite de detección superficial, pero no reproduce el valor físico de 0 B ni explica qué snapshots se mostraron en hardware.
+
+**Hipótesis pendientes** — El valor 0 B puede corresponder a una etapa intermedia, una diferencia entre snapshot y sesión, o a otra ruta de invalidación/persistencia aún no capturada. No se confirma corrupción del journal ni se atribuye el problema a la compactación. `RETROTREE_SMART_TRACE=1` en Alpha 6.5.3 registra ruta, campo de metadata y valores que disparan cambios, transición de agregado, encolación/finalización, snapshots y persistencia/recuperación. Comparar con RT-019 y RT-021.
 
 **Criterios de aceptación** — Comparar tamaños antes y después de entrar y salir de instalaciones, en Mapa y Lista, contra el índice y un fixture conocido. Verificar agregados de ancestros y repetir tras recargar la caché en XF40H.
 
@@ -747,10 +749,10 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Índice / Completitud / Smart
 - **Prioridad** Crítica, propuesta
-- **Estado** Corrección de recuperación implementada; validación física pendiente
+- **Estado** Abierto; mitigación para entradas no recorribles implementada, pero las recuperaciones masivas recurrentes siguen pendientes de diagnóstico físico
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.3`
 
 **Observado y reproducción** — Después de un escaneo inicial completo, explorar Ports provoca indicadores `!` en numerosos directorios, estado «Incompleto» y nuevos escaneos profundos. Se reproduce con el escaneo profundo de Ports desactivado. Activarlo parece mejorar inicialmente la situación, aunque persisten anomalías.
 
@@ -759,6 +761,8 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 **Hallazgo de código** — `Boundary` y `Unknown` son marcados incompletos por el escáner porque su contenido no se puede contabilizar con seguridad. Durante Smart, si la lista inmediata no había cambiado, la recuperación intentaba aplicar esa misma lista como una actualización ordinaria. `refresh_listing` rechaza esos tipos y podía abortar la verificación, dejando la rama incompleta y obligando a repetir la recuperación en el siguiente arranque. Alpha 6.5.1 conserva el estado incompleto para esas entradas estables, registra el motivo y continúa con subdirectorios que sí sean recuperables. La agregación por sí sola no marca incompleto un nodo agregado.
 
 **Pendiente** — No se dispone de una fixture Windows que reproduzca un punto de montaje Linux real. Verificar en XF40H si las rutas de `ports`, `bezels` y las demás ramas que mostraban `!` contienen `Boundary`, `Unknown`, errores de acceso u otra causa. El fix evita reintentos inválidos, pero no declara completa una rama con contenido no recorrible.
+
+**Diagnóstico Alpha 6.5.3** — La traza registra por ruta el motivo y duración de cada comprobación, el estado de completitud antes y después, las ramas encoladas y finalizadas, los snapshots publicados, la recuperación del journal y la compactación. Las recuperaciones masivas recurrentes siguen abiertas. Compactar la caché no es una corrección confirmada.
 
 **Criterios de aceptación** — Comprobar estados antes y después de explorar Ports con la opción activa e inactiva. Smart debe recuperar ramas realmente incompletas y conservar completas las válidas sin recorridos innecesarios. Validar tras reiniciar en XF40H.
 
