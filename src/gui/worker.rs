@@ -102,6 +102,7 @@ pub struct ResultData {
 pub struct IndexSnapshot {
     pub index: Arc<retrotree::filesystem::index::Index>,
     pub path: PathBuf,
+    pub revision: u64,
 }
 pub struct Worker {
     cancel: Arc<AtomicBool>,
@@ -233,6 +234,7 @@ impl Worker {
                         retrotree::startup_trace::event("smart_worker_started", "");
                         cache::smart_trace_event("worker_started", "job=smart_refresh");
                         let mut last_publish = std::time::Instant::now();
+                        let mut snapshot_revision = 0u64;
                         let mut publish =
                             |index: Arc<retrotree::filesystem::index::Index>,
                              path: PathBuf,
@@ -249,17 +251,28 @@ impl Worker {
                                     return;
                                 }
                                 last_publish = std::time::Instant::now();
+                                let revision = snapshot_revision.saturating_add(1);
                                 if snapshot_tx
                                     .try_send(IndexSnapshot {
                                         index: Arc::clone(&index),
                                         path: path.clone(),
+                                        revision,
                                     })
                                     .is_ok()
                                 {
+                                    snapshot_revision = revision;
                                     cache::smart_trace_snapshot(
                                         "snapshot_published",
                                         &path,
                                         &index,
+                                    );
+                                    cache::smart_trace_event(
+                                        "snapshot_published_identity",
+                                        format_args!(
+                                            "revision={revision} index_identity={:p} nodes={}",
+                                            Arc::as_ptr(&index),
+                                            index.nodes().len()
+                                        ),
                                     );
                                 }
                             };

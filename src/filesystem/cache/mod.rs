@@ -633,9 +633,15 @@ impl Session {
         self.base_bytes = bytes;
         self.journal_bytes = 0;
         self.journal_replay_ms = 0;
+        let diagnostics_records = self.records;
         self.records = 0;
         self.recovered_tail = false;
         self.last_compaction = Some(now());
+        trace_completion_scope("cache_compacted_base", &self.index, Path::new(""), 0);
+        smart_trace_event(
+            "cache_consolidated",
+            format_args!("bytes={} previous_records={diagnostics_records}", bytes),
+        );
         self.update_ms = start.elapsed().as_millis();
         self.consulted = 0;
         self.changes = Changes::default();
@@ -661,12 +667,15 @@ impl Session {
         smart_trace_event(
             "ports_detail_started",
             format_args!(
-                "installation={} verify_surface={} deep_ports={}",
+                "installation={} verify_surface={} deep_ports={} base_identity={:p} cache_revision={}",
                 path.display(),
                 verify_surface,
-                self.deep_ports
+                self.deep_ports,
+                Arc::as_ptr(&self.index),
+                self.records
             ),
         );
+        smart_trace_ports_siblings("before_detail_composition", path, &self.index);
         ports::trace(
             path,
             if verify_surface {
@@ -780,15 +789,21 @@ impl Session {
         let mut composite = self.index.as_ref().clone();
         composite.replace_branch(path, &detailed, now(), codec::MAX_NODES)?;
         let detail_root = composite.find(path);
+        smart_trace_ports_siblings("after_detail_composition", path, &composite);
         smart_trace_event(
             "ports_detail_finished",
             format_args!(
-                "installation={} result=complete logical={} allocated={:?} complete={} generation={:?}",
+                "installation={} result=complete logical={} allocated={:?} complete={} generation={:?} base_identity={:p} view_identity={:p} cache_revision={} detail_nodes={} view_nodes={}",
                 path.display(),
                 detail_root.map_or(0, |id| composite.nodes()[id as usize].logical),
                 detail_root.and_then(|id| composite.nodes()[id as usize].allocated),
                 detail_root.is_some_and(|id| composite.nodes()[id as usize].complete),
-                detail_root.and_then(|id| composite.nodes()[id as usize].aggregate_generation)
+                detail_root.and_then(|id| composite.nodes()[id as usize].aggregate_generation),
+                Arc::as_ptr(&self.index),
+                &composite as *const Index,
+                self.records,
+                detailed.nodes().len(),
+                composite.nodes().len()
             ),
         );
         Ok(Arc::new(composite))
@@ -841,6 +856,7 @@ impl Session {
             self.records += 1;
             self.recovered_tail = false;
             trace_aggregate_states("aggregate_persisted", path, &aggregate_after);
+            trace_completion_scope("ports_aggregate_journal", &self.index, path, self.records);
             smart_trace_event(
                 "ports_aggregate_persisted",
                 format_args!(
@@ -920,6 +936,7 @@ impl Session {
             ));
         }
         Arc::make_mut(&mut self.index).invalidate(path);
+        trace_completion_scope("stale_marker_memory", &self.index, path, self.records);
         if !self.is_persistent() {
             return Ok(());
         }
@@ -939,11 +956,12 @@ impl Session {
         self.written_bytes = bytes;
         self.records += 1;
         self.last_verified = Some(at);
+        trace_completion_scope("stale_marker_journal", &self.index, path, self.records);
         Ok(())
     }
 }
 
-fn smart_trace_enabled() -> bool {
+pub fn smart_trace_enabled() -> bool {
     *SMART_TRACE_ENABLED.get_or_init(|| std::env::var_os("RETROTREE_SMART_TRACE").is_some())
 }
 
@@ -959,6 +977,114 @@ pub fn smart_trace_snapshot(stage: &str, path: &Path, index: &Index) {
     let states = aggregate_trace_states(index, path);
     trace_aggregate_states(stage, path, &states);
     smart_trace_event(stage, format_args!("path={}", path.display()));
+}
+
+pub fn smart_trace_ports_siblings(stage: &str, installation: &Path, index: &Index) {
+    if !smart_trace_enabled() {
+        return;
+    }
+    let parent = installation.parent().unwrap_or_else(|| Path::new(""));
+    let Some(parent_id) = index.find(parent) else {
+        smart_trace_event(
+            "ports_sibling_state_unavailable",
+            format_args!("stage={stage} parent={}", parent.display()),
+        );
+        return;
+    };
+    let mut sibling_count = 0usize;
+    let mut child = index.nodes()[parent_id as usize].first_child;
+    while child != crate::filesystem::index::NONE {
+        let node = &index.nodes()[child as usize];
+        if node.kind == storage::EntryKind::Directory {
+            sibling_count += 1;
+            smart_trace_event(
+                "ports_sibling_state",
+                format_args!(
+                    "stage={stage} installation={} path={} complete={} own_complete={} logical={} allocated={:?} generation={:?} identity={:?}",
+                    installation.display(),
+                    parent.join(&node.name).display(),
+                    node.complete,
+                    node.own_complete,
+                    node.logical,
+                    node.allocated,
+                    node.aggregate_generation,
+                    node.identity
+                ),
+            );
+        }
+        child = node.next_sibling;
+    }
+    smart_trace_event(
+        "ports_sibling_state_summary",
+        format_args!(
+            "stage={stage} installation={} parent={} sibling_count={sibling_count}",
+            installation.display(),
+            parent.display()
+        ),
+    );
+}
+
+fn trace_completion_scope(stage: &str, index: &Index, path: &Path, revision: usize) {
+    if !smart_trace_enabled() {
+        return;
+    }
+    let Some(root) = index.find(path) else {
+        smart_trace_event(
+            "completion_scope_unavailable",
+            format_args!("stage={stage} path={} revision={revision}", path.display()),
+        );
+        return;
+    };
+    let mut ids = vec![root];
+    let mut cursor = index.nodes()[root as usize].first_child;
+    while cursor != crate::filesystem::index::NONE {
+        ids.push(cursor);
+        cursor = index.nodes()[cursor as usize].next_sibling;
+    }
+    let mut position = 1;
+    while position < ids.len() {
+        let parent = ids[position];
+        let mut child = index.nodes()[parent as usize].first_child;
+        while child != crate::filesystem::index::NONE {
+            ids.push(child);
+            child = index.nodes()[child as usize].next_sibling;
+        }
+        position += 1;
+    }
+    let mut ancestor = index.nodes()[root as usize].parent;
+    while ancestor != crate::filesystem::index::NONE {
+        ids.push(ancestor);
+        ancestor = index.nodes()[ancestor as usize].parent;
+    }
+    let mut incomplete_count = 0usize;
+    for id in ids {
+        let node = &index.nodes()[id as usize];
+        if !node.complete {
+            incomplete_count += 1;
+            if incomplete_count <= 256 {
+                smart_trace_event(
+                    "completion_state_persisted_branch",
+                    format_args!(
+                        "stage={stage} revision={revision} path={} own_complete={} logical={} allocated={:?} generation={:?} identity={:?}",
+                        index.relative_path(id).unwrap_or_default().display(),
+                        node.own_complete,
+                        node.logical,
+                        node.allocated,
+                        node.aggregate_generation,
+                        node.identity
+                    ),
+                );
+            }
+        }
+    }
+    smart_trace_event(
+        "completion_state_persisted",
+        format_args!(
+            "stage={stage} path={} revision={revision} incomplete_count={incomplete_count} sampled_count={}",
+            path.display(),
+            incomplete_count.min(256)
+        ),
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1242,16 +1368,27 @@ pub fn open_with_options(
     progress: &Mutex<ScanProgress>,
 ) -> io::Result<Session> {
     let start = Instant::now();
+    let requested_rebuild = rebuild;
     let mut rebuild = rebuild;
     let mut regenerated_legacy = false;
     crate::startup_trace::event("cache_open_enter", "");
+    smart_trace_event(
+        "cache_open_requested",
+        format_args!("rebuild_requested={requested_rebuild} deep_ports={deep_ports}"),
+    );
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled());
     }
     let stage_started = Instant::now();
     let scope = match identity::identify(root) {
         Ok(scope) => scope,
-        Err(error) => return scan_without_cache(root, error, cancel, progress),
+        Err(error) => {
+            smart_trace_event(
+                "cache_bypassed",
+                format_args!("reason=root_identity_unavailable error={error}"),
+            );
+            return scan_without_cache(root, error, cancel, progress);
+        }
     };
     crate::startup_trace::event(
         "cache_root_identity_complete",
@@ -1301,11 +1438,19 @@ pub fn open_with_options(
         format_args!("duration_us={}", stage_started.elapsed().as_micros()),
     );
     if !rebuild && path.try_exists()? {
+        smart_trace_event(
+            "cache_candidate_found",
+            format_args!("path={} requested_rebuild=false", path.display()),
+        );
         let mut old_file = File::open(&path)?;
         let mut old_magic = [0; 8];
         if old_file.read_exact(&mut old_magic).is_ok() && &old_magic == b"RTCACHE3" {
             rebuild = true;
             regenerated_legacy = true;
+            smart_trace_event(
+                "cache_rebuild_scheduled",
+                "reason=legacy_format format=RTCACHE3 supported_format=RTCACHE4",
+            );
             progress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1316,6 +1461,20 @@ pub fn open_with_options(
         }
     }
     if rebuild || !path.try_exists()? {
+        let reason = if regenerated_legacy {
+            "legacy_format_rtcache3"
+        } else if requested_rebuild {
+            "explicit_rebuild_requested"
+        } else {
+            "cache_missing"
+        };
+        smart_trace_event(
+            "cache_rebuild_started",
+            format_args!("reason={reason} path={}", path.display()),
+        );
+        if reason == "cache_missing" {
+            smart_trace_event("cache_missing", format_args!("path={}", path.display()));
+        }
         crate::startup_trace::event(
             "cache_initial_scan_started",
             format_args!("rebuild={rebuild}"),
@@ -1339,9 +1498,20 @@ pub fn open_with_options(
             ),
         );
         if result.status == ScanStatus::Cancelled || cancel.load(Ordering::Acquire) {
+            smart_trace_event(
+                "cache_rebuild_cancelled",
+                format_args!("reason={reason} duration_ms={scan_ms}"),
+            );
             return Err(cancelled());
         }
         if result.status != ScanStatus::Complete && path.try_exists()? {
+            smart_trace_event(
+                "cache_rebuild_rejected",
+                format_args!(
+                    "reason={reason} scan_status={:?} prior_cache_preserved=true",
+                    result.status
+                ),
+            );
             return Err(io::Error::other(
                 "escaneo parcial; se conserva la caché anterior",
             ));
@@ -1404,6 +1574,7 @@ pub fn open_with_options(
         let bytes = save_base(&path, &data, cancel)?;
         let persisted_aggregates = aggregate_trace_states(&index, Path::new(""));
         trace_aggregate_states("aggregates_persisted", Path::new(""), &persisted_aggregates);
+        trace_completion_scope("base_rebuild", &index, Path::new(""), 0);
         smart_trace_event(
             "cache_base_persisted",
             format_args!(
@@ -1422,6 +1593,13 @@ pub fn open_with_options(
             ports::remove_valid_segments_except(&dir, &scope, &keep)?;
         }
         let save_ms = save_start.elapsed().as_millis();
+        smart_trace_event(
+            "cache_rebuild_finished",
+            format_args!(
+                "reason={reason} scan_status={:?} entries={} bytes={} duration_ms={scan_ms} save_ms={save_ms}",
+                result.status, result.progress.entries, bytes
+            ),
+        );
         return Ok(Session {
             scope,
             index: Arc::new(index),
@@ -1454,52 +1632,90 @@ pub fn open_with_options(
     let file = File::open(&path)?;
     let disk_bytes = file.metadata()?.len();
     if disk_bytes > MAX_DISK {
+        smart_trace_event(
+            "cache_rejected",
+            format_args!("reason=size_limit disk_bytes={disk_bytes} max_bytes={MAX_DISK}"),
+        );
         return Err(invalid());
     }
     let mut file = io::BufReader::with_capacity(64 * 1024, file);
     let mut magic = [0; 8];
     let mut version = [0; 4];
-    file.read_exact(&mut magic).map_err(|_| invalid())?;
-    file.read_exact(&mut version).map_err(|_| invalid())?;
+    if file.read_exact(&mut magic).is_err() {
+        smart_trace_event("cache_rejected", "reason=truncated_magic");
+        return Err(invalid());
+    }
+    if file.read_exact(&mut version).is_err() {
+        smart_trace_event("cache_rejected", "reason=truncated_format_version");
+        return Err(invalid());
+    }
     let version = u32::from_le_bytes(version);
     if &magic != codec::MAGIC || !(1..=codec::VERSION).contains(&version) {
+        smart_trace_event(
+            "cache_rejected",
+            format_args!(
+                "reason=unsupported_header magic={:?} format_version={version} supported_magic={:?} max_format_version={}",
+                String::from_utf8_lossy(&magic),
+                String::from_utf8_lossy(codec::MAGIC),
+                codec::VERSION
+            ),
+        );
         return Err(invalid());
     }
     let base_started = Instant::now();
-    let ((mut index, full, base_verified, issues), base_bytes) =
-        codec::read_frame(&mut file, disk_bytes.saturating_sub(12), cancel, |d| {
-            if d.byte()? != 0 || d.byte()? != if cfg!(windows) { 1 } else { 2 } {
-                return Err(invalid());
-            }
-            if codec::get_scope(d)? != scope {
-                return Err(io::Error::other(
-                    "identidad de caché incorrecta; reconstruir con R",
-                ));
-            }
-            let full = match d.u64()? {
+    let base_result = codec::read_frame(&mut file, disk_bytes.saturating_sub(12), cancel, |d| {
+        if d.byte()? != 0 || d.byte()? != if cfg!(windows) { 1 } else { 2 } {
+            return Err(invalid());
+        }
+        if codec::get_scope(d)? != scope {
+            smart_trace_event("cache_rejected", "reason=scope_identity_mismatch");
+            return Err(io::Error::other(
+                "identidad de caché incorrecta; reconstruir con R",
+            ));
+        }
+        let full = match d.u64()? {
+            0 => None,
+            n => Some(n),
+        };
+        let base_verified = if version >= 2 {
+            match d.u64()? {
                 0 => None,
                 n => Some(n),
-            };
-            let base_verified = if version >= 2 {
-                match d.u64()? {
-                    0 => None,
-                    n => Some(n),
-                }
-            } else {
-                full
-            };
-            let count = d.u32()? as usize;
-            if count > 32 {
-                return Err(invalid());
             }
-            let mut issues = Vec::new();
-            for _ in 0..count {
-                issues.push((codec::get_path(d)?, codec::get_message(d)?));
+        } else {
+            full
+        };
+        let count = d.u32()? as usize;
+        if count > 32 {
+            return Err(invalid());
+        }
+        let mut issues = Vec::new();
+        for _ in 0..count {
+            issues.push((codec::get_path(d)?, codec::get_message(d)?));
+        }
+        let index = codec::get_tree(d, cancel)?;
+        Ok((index, full, base_verified, issues))
+    });
+    let base_frame = match base_result {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            smart_trace_event("cache_rejected", "reason=missing_base_frame");
+            return Err(invalid());
+        }
+        Err(error) => {
+            if error.kind() != io::ErrorKind::Interrupted {
+                smart_trace_event(
+                    "cache_rejected",
+                    format_args!(
+                        "reason=base_deserialization error_kind={:?} error={error}",
+                        error.kind()
+                    ),
+                );
             }
-            let index = codec::get_tree(d, cancel)?;
-            Ok((index, full, base_verified, issues))
-        })?
-        .ok_or_else(invalid)?;
+            return Err(error);
+        }
+    };
+    let ((mut index, full, base_verified, issues), base_bytes) = base_frame;
     crate::startup_trace::event(
         "cache_base_decode_complete",
         format_args!(
@@ -1518,17 +1734,21 @@ pub fn open_with_options(
         if cancel.load(Ordering::Acquire) {
             return Err(cancelled());
         }
-        let Some((at, frame_bytes)) =
+        let mut replayed_path = PathBuf::new();
+        let mut replayed_tag = 0u8;
+        let frame_result =
             codec::read_frame(&mut file, disk_bytes.saturating_sub(end), cancel, |d| {
                 if records >= MAX_RECORDS {
                     return Err(invalid());
                 }
                 let tag = d.byte()?;
+                replayed_tag = tag;
                 if d.u64()? != (records + 1) as u64 {
                     return Err(invalid());
                 }
                 let at = d.u64()?;
                 let branch = codec::get_path(d)?;
+                replayed_path = branch.clone();
                 match tag {
                     1 => {
                         let n = d.u32()? as usize;
@@ -1607,15 +1827,47 @@ pub fn open_with_options(
                     _ => return Err(invalid()),
                 }
                 Ok(at)
-            })?
-        else {
+            });
+        let journal_frame = match frame_result {
+            Ok(frame) => frame,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::Interrupted {
+                    smart_trace_event(
+                        "cache_journal_replay_failed",
+                        format_args!(
+                            "record={} error_kind={:?} error={error}",
+                            records + 1,
+                            error.kind()
+                        ),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let Some((at, frame_bytes)) = journal_frame else {
             break disk_bytes != end;
         };
         records += 1;
         verified = Some(at);
         end += frame_bytes;
+        smart_trace_event(
+            "cache_journal_record_replayed",
+            format_args!(
+                "record={records} kind={replayed_tag} path={} end_offset={end}",
+                replayed_path.display()
+            ),
+        );
+        trace_completion_scope("journal_record_replayed", &index, &replayed_path, records);
     };
     let journal_replay_us = journal_started.elapsed().as_micros();
+    smart_trace_event(
+        "cache_accepted",
+        format_args!(
+            "format=RTCACHE4 format_version={version} base_bytes={base_storage_bytes} journal_bytes={} records={records} recovered_tail={recovered} node_count={} scope_identity=matched",
+            disk_bytes.saturating_sub(base_storage_bytes),
+            index.nodes().len()
+        ),
+    );
     crate::startup_trace::event(
         "cache_journal_replay_complete",
         format_args!(
@@ -1635,6 +1887,7 @@ pub fn open_with_options(
         Path::new(""),
         &aggregates_after_replay,
     );
+    trace_completion_scope("base_and_journal_replay", &index, Path::new(""), records);
     smart_trace_event(
         "cache_recovery_finished",
         format_args!(
@@ -1981,6 +2234,7 @@ impl Session {
             self.records += 1;
             self.recovered_tail = false;
             trace_aggregate_states("aggregate_journal_persisted", path, &aggregate_after);
+            trace_completion_scope("index_update_journal", &self.index, path, self.records);
             smart_trace_event(
                 "index_update_persisted",
                 format_args!(

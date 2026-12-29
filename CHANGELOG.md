@@ -12,6 +12,18 @@ Alpha builds are experimental and do not constitute the first official public Be
 - Derive release analyzer expectations from the selected tag and experimental expectations from Cargo, then verify Cargo, executable, and distribution versions without coupling the Manager version to the analyzer.
 - Validate the actual nested offline Manager package receipt and both online/offline archive layouts, including the embedded analyzer package checksum.
 
+## [0.1.0-alpha.6.5.4] - Diagnostic candidate, not published
+
+### Diagnostics
+- Trace every observed transition from complete to incomplete with its path, operation, and reason.
+- Record Smart snapshot identity and revision from worker publication through UI application, plus Ports composite-index creation and discard.
+- Compare Ports sibling completion, aggregate sizes, and generations before and after detail composition and return to the primary index.
+- Record incomplete branch state after journal writes, journal replay, initial cache writes, and cache compaction.
+
+### Tests
+- Add controlled regression fixtures for Ports composite snapshots and sibling-branch state isolation.
+- Preserve the existing compact-cache policy and Alpha 6.5.3 cache-opening diagnostics.
+
 ## [0.1.0-alpha.6.5.3] - Experimental candidate, not published
 
 ### Added

@@ -733,7 +733,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 - **Estado** Abierto; Alpha 6.5.3 añade instrumentación de diagnóstico, sin corrección funcional del agregado
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.3`
+- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.4`
 
 **Observado y reproducción** — En XF40H, con Deep Ports OFF, una instalación ficticia con subdirectorios de 4 y 8 MiB se detectó mediante Smart. Después de añadir un archivo directo de 16 MiB, Lista mostró 0 B y la instalación no aparecía en Mapa. Al entrar, mostró 16 MiB y los subdirectorios 0 B; al navegar por estos, el agregado llegó a 28 MiB. El total físico informado fue 29056 KiB. No se midió el agregado justo después de la primera detección de 12 MiB. Con Deep Ports ON, el total de 28 MiB apareció sin navegar.
 
@@ -742,6 +742,8 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 **Hallazgo de fixtures** — Si los sellos de `/roms` y `/roms/ports` cambiaron, Smart llegó a la instalación, publicó transitoriamente 16 MiB incompletos y reconcilió sus dos subdirectorios hasta 28 MiB completos. Si solo cambió un archivo dentro de la instalación y los antecesores conservaron sus sellos, Smart comprobó solo la raíz, mantuvo el agregado cacheado de 12 MiB y no escribió journal. Abrir la instalación detectó luego el cambio y el detalle llegó a 28 MiB. Esto demuestra un límite de detección superficial, pero no reproduce el valor físico de 0 B ni explica qué snapshots se mostraron en hardware.
 
 **Hipótesis pendientes** — El valor 0 B puede corresponder a una etapa intermedia, una diferencia entre snapshot y sesión, o a otra ruta de invalidación/persistencia aún no capturada. No se confirma corrupción del journal ni se atribuye el problema a la compactación. `RETROTREE_SMART_TRACE=1` en Alpha 6.5.3 registra ruta, campo de metadata y valores que disparan cambios, transición de agregado, encolación/finalización, snapshots y persistencia/recuperación. Comparar con RT-019 y RT-021.
+
+**Diagnóstico Alpha 6.5.4** — Se amplía la instrumentación para registrar tamaños/generaciones de agregados y la identidad de snapshots, el índice compuesto de Ports y su descarte. La causa del valor 0 B sigue abierta hasta revisar una traza física correlacionada con la interfaz.
 
 **Criterios de aceptación** — Comparar tamaños antes y después de entrar y salir de instalaciones, en Mapa y Lista, contra el índice y un fixture conocido. Verificar agregados de ancestros y repetir tras recargar la caché en XF40H.
 
@@ -752,7 +754,7 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 - **Estado** Abierto; mitigación para entradas no recorribles implementada, pero las recuperaciones masivas recurrentes siguen pendientes de diagnóstico físico
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.3`
+- **Versión diagnóstica candidata** `0.1.0-alpha.6.5.4`
 
 **Observado y reproducción** — Después de un escaneo inicial completo, explorar Ports provoca indicadores `!` en numerosos directorios, estado «Incompleto» y nuevos escaneos profundos. Se reproduce con el escaneo profundo de Ports desactivado. Activarlo parece mejorar inicialmente la situación, aunque persisten anomalías.
 
@@ -763,6 +765,8 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 **Pendiente** — No se dispone de una fixture Windows que reproduzca un punto de montaje Linux real. Verificar en XF40H si las rutas de `ports`, `bezels` y las demás ramas que mostraban `!` contienen `Boundary`, `Unknown`, errores de acceso u otra causa. El fix evita reintentos inválidos, pero no declara completa una rama con contenido no recorrible.
 
 **Diagnóstico Alpha 6.5.3** — La traza registra por ruta el motivo y duración de cada comprobación, el estado de completitud antes y después, las ramas encoladas y finalizadas, los snapshots publicados, la recuperación del journal y la compactación. Las recuperaciones masivas recurrentes siguen abiertas. Compactar la caché no es una corrección confirmada.
+
+**Diagnóstico Alpha 6.5.4** — `RETROTREE_SMART_TRACE=1` añade cada transición observada de completo a incompleto con ruta, razón y operación. También registra revisiones e identidades de snapshots al publicarse y aplicarse, el estado de ramas hermanas antes y después de componer y descartar la vista Ports, y estados de completitud tras journal, recuperación y consolidación. Así se podrá distinguir entre el índice persistente, la vista compuesta y el estado que la escena tomó para renderizar. Aún no hay traza física de Alpha 6.5.4, por lo que no se asigna una causa raíz.
 
 **Criterios de aceptación** — Comprobar estados antes y después de explorar Ports con la opción activa e inactiva. Smart debe recuperar ramas realmente incompletas y conservar completas las válidas sin recorridos innecesarios. Validar tras reiniciar en XF40H.
 
@@ -823,10 +827,12 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Entrada / Navegación / Treemap
 - **Prioridad** Alta, propuesta
-- **Estado** En investigación
+- **Estado** Abierto, causa raíz desconocida
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+- **Versión correctiva candidata anterior** `0.1.0-alpha.6.5.1`; el síntoma persiste
+- **Versión de resolución** Sin asignar
+- **Versión afectada confirmada** `0.1.0-alpha.6.5.3`
 
 **Observado y reproducción** — Al entrar en Ports se observa un movimiento equivalente a pulsar repetidamente derecha durante un periodo prolongado. Faltan trazas de entrada y una secuencia mínima aislada.
 
@@ -835,6 +841,24 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 **Hipótesis pendientes** — Eventos acumulados, repetición del D-pad o stick, reconstrucción del treemap, actualizaciones asíncronas, cambios de foco o bloqueos del hilo principal. La causa sigue sin confirmar. Alpha 6.5.1 añade trazas opcionales de transiciones D-Pad/stick y repeticiones programadas; no cambia umbrales ni semántica de repetición.
 
 **Criterios de aceptación** — Trazar eventos, foco y tiempos al entrar en Ports durante y después de la carga. Verificar pulsaciones breves, sostenidas y liberación en D-pad y stick, sin desplazamientos adicionales, y validar en XF40H.
+
+#### Actualización física en Alpha 6.5.3
+
+En XF40H con RK3326 y ROCKNIX/AURKNIX, al pulsar A o B para entrar o salir de un directorio aparece intermitentemente un movimiento direccional sostenido sin mantener ningún control direccional. Se detiene al realizar otra entrada del controlador. La dirección puede variar entre incidentes.
+
+| Contexto | Dirección predominante | Dirección ocasional |
+|---|---|---|
+| Treemap | Derecha | Izquierda |
+| Lista | Arriba | Abajo |
+| Menús | Arriba | Abajo |
+
+**Esperado** — A y B ejecutan únicamente su acción, sin activar movimiento ni repetición direccional involuntaria.
+
+**Hipótesis pendientes** — Estado residual de repetición automática, eventos de liberación no procesados, interacción entre entradas digitales y analógicas, reutilización de estados durante transiciones y relación con cargas asíncronas o publicación de snapshots. El usuario considera improbable el drift físico por la variación de dirección, la asociación con A/B y la detención tras otra entrada. No se ha descartado instrumentalmente.
+
+**Impacto** — Pérdida temporal de control, desplazamiento de foco y dificultad para seleccionar archivos o directorios. Existe riesgo potencial de seleccionar un elemento distinto antes de una operación destructiva. No se han reportado eliminaciones accidentales causadas por este defecto.
+
+**Validación pendiente** — Reproducir transiciones A/B en Treemap, Lista y menús, con y sin cargas concurrentes. Comprobar que no aparece repetición tras liberar los controles. Mantener abierta la incidencia hasta contrastar la evidencia y validar físicamente el comportamiento.
 
 ### RT-024 — Crash al renderizar nodos del índice detallado de Ports
 

@@ -129,9 +129,11 @@ impl Index {
                 && self.nodes[id as usize].kind == e.kind
             {
                 let n = &mut self.nodes[id as usize];
-                if e.kind == EntryKind::Directory
-                    && (n.modified_ns != e.modified_ns || n.identity != e.identity)
-                {
+                let was_complete = n.complete;
+                let was_own_complete = n.own_complete;
+                let changed_directory_stamp = e.kind == EntryKind::Directory
+                    && (n.modified_ns != e.modified_ns || n.identity != e.identity);
+                if changed_directory_stamp {
                     n.own_complete = false;
                     n.complete = false;
                     if n.aggregate_generation.take().is_some() {
@@ -145,6 +147,16 @@ impl Index {
                     n.logical = e.logical.unwrap_or(0);
                     n.allocated = e.allocated;
                     n.link_identity = link_identity;
+                }
+                let _ = n;
+                if changed_directory_stamp {
+                    self.trace_complete_transition(
+                        id,
+                        was_complete,
+                        was_own_complete,
+                        "Index::apply_small_delta",
+                        "directory_identity_or_modified_time_changed",
+                    );
                 }
             } else {
                 if let Some(id) = old {
@@ -215,7 +227,16 @@ impl Index {
     }
     pub fn invalidate(&mut self, path: &Path) {
         if let Some(id) = self.find(path) {
+            let was_complete = self.nodes[id as usize].complete;
+            let was_own_complete = self.nodes[id as usize].own_complete;
             self.nodes[id as usize].own_complete = false;
+            self.trace_complete_transition(
+                id,
+                was_complete,
+                was_own_complete,
+                "Index::invalidate",
+                "explicit_invalidation",
+            );
             self.recompute_ancestors(id);
         }
     }
@@ -387,37 +408,55 @@ impl Index {
                 && self.nodes[old as usize].kind == e.kind
             {
                 let head = self.nodes[id as usize].first_child;
-                let n = &mut self.nodes[old as usize];
-                let changed = n.modified_ns != e.modified_ns
-                    || n.identity != e.identity
-                    || (e.kind == EntryKind::File
-                        && (Some(n.logical) != e.logical
-                            || n.allocated != e.allocated
-                            || n.link_identity != e.links.filter(|v| *v > 1).and(e.identity)));
-                if changed {
-                    changes.modified += 1;
-                }
-                if changed && e.kind == EntryKind::Directory {
-                    n.own_complete = false;
-                    n.complete = false;
-                    if n.aggregate_generation.take().is_some() {
-                        n.logical = 0;
-                        n.allocated = Some(0);
+                let (was_complete, was_own_complete, changed_directory_stamp) = {
+                    let n = &mut self.nodes[old as usize];
+                    let was_complete = n.complete;
+                    let was_own_complete = n.own_complete;
+                    let changed = n.modified_ns != e.modified_ns
+                        || n.identity != e.identity
+                        || (e.kind == EntryKind::File
+                            && (Some(n.logical) != e.logical
+                                || n.allocated != e.allocated
+                                || n.link_identity != e.links.filter(|v| *v > 1).and(e.identity)));
+                    if changed {
+                        changes.modified += 1;
                     }
-                }
-                if e.kind == EntryKind::File {
-                    n.logical = e.logical.unwrap_or(0);
-                    n.allocated = e.allocated;
-                    n.link_identity = if e.links.is_some_and(|v| v > 1) {
-                        e.identity
-                    } else {
-                        None
-                    };
-                }
-                n.identity = e.identity;
-                n.modified_ns = e.modified_ns;
-                n.next_sibling = head;
+                    if changed && e.kind == EntryKind::Directory {
+                        n.own_complete = false;
+                        n.complete = false;
+                        if n.aggregate_generation.take().is_some() {
+                            n.logical = 0;
+                            n.allocated = Some(0);
+                        }
+                    }
+                    if e.kind == EntryKind::File {
+                        n.logical = e.logical.unwrap_or(0);
+                        n.allocated = e.allocated;
+                        n.link_identity = if e.links.is_some_and(|v| v > 1) {
+                            e.identity
+                        } else {
+                            None
+                        };
+                    }
+                    n.identity = e.identity;
+                    n.modified_ns = e.modified_ns;
+                    n.next_sibling = head;
+                    (
+                        was_complete,
+                        was_own_complete,
+                        changed && e.kind == EntryKind::Directory,
+                    )
+                };
                 self.nodes[id as usize].first_child = old;
+                if changed_directory_stamp {
+                    self.trace_complete_transition(
+                        old,
+                        was_complete,
+                        was_own_complete,
+                        "Index::refresh_listing",
+                        "directory_identity_or_modified_time_changed",
+                    );
+                }
             } else {
                 if let Some(old) = old {
                     changes.removed += self.remove_subtree(old);
@@ -500,12 +539,21 @@ impl Index {
             self.remove_subtree(child);
             child = next;
         }
+        let was_complete = self.nodes[id as usize].complete;
+        let was_own_complete = self.nodes[id as usize].own_complete;
         self.nodes[id as usize].logical = branch.nodes[0].logical;
         self.nodes[id as usize].allocated = branch.nodes[0].allocated;
         self.nodes[id as usize].complete = branch.nodes[0].complete;
         self.nodes[id as usize].own_complete = branch.nodes[0].own_complete;
         self.nodes[id as usize].aggregate_generation = branch.nodes[0].aggregate_generation;
         self.nodes[id as usize].verified_at = Some(at);
+        self.trace_complete_transition(
+            id,
+            was_complete,
+            was_own_complete,
+            "Index::replace_branch",
+            "replacement_branch_incomplete",
+        );
         let mut pending = vec![(0, id)];
         while let Some((old, new)) = pending.pop() {
             let mut c = branch.nodes[old as usize].first_child;
@@ -586,25 +634,39 @@ impl Index {
         let mut pos = 0;
         while pos < order.len() {
             let id = order[pos];
-            let n = &mut self.nodes[id as usize];
-            n.complete = n.own_complete;
-            if n.kind == EntryKind::Directory && n.aggregate_generation.is_none() {
-                n.logical = 0;
-                n.allocated = Some(0);
-            }
-            n.counted = n.link_identity.is_none_or(|identity| seen.insert(identity));
-            let mut c = n.first_child;
+            let (was_complete, was_own_complete, mut c) = {
+                let n = &mut self.nodes[id as usize];
+                let was_complete = n.complete;
+                let was_own_complete = n.own_complete;
+                n.complete = n.own_complete;
+                if n.kind == EntryKind::Directory && n.aggregate_generation.is_none() {
+                    n.logical = 0;
+                    n.allocated = Some(0);
+                }
+                n.counted = n.link_identity.is_none_or(|identity| seen.insert(identity));
+                (was_complete, was_own_complete, n.first_child)
+            };
             while c != NONE {
                 order.push(c);
                 c = self.nodes[c as usize].next_sibling;
             }
+            self.trace_complete_transition(
+                id,
+                was_complete,
+                was_own_complete,
+                "Index::recompute",
+                "own_directory_incomplete",
+            );
             pos += 1;
         }
         for &id in order.iter().skip(1).rev() {
             let n = &self.nodes[id as usize];
             let (parent, logical, allocated, complete, counted) =
                 (n.parent, n.logical, n.allocated, n.complete, n.counted);
+            let parent_id = parent;
             let p = &mut self.nodes[parent as usize];
+            let was_complete = p.complete;
+            let was_own_complete = p.own_complete;
             if counted {
                 if let Some(sum) = p.logical.checked_add(logical) {
                     p.logical = sum;
@@ -617,6 +679,14 @@ impl Index {
                     .and_then(|a| allocated.and_then(|b| a.checked_add(b)));
             }
             p.complete &= complete;
+            let _ = p;
+            self.trace_complete_transition(
+                parent_id,
+                was_complete,
+                was_own_complete,
+                "Index::recompute",
+                "incomplete_descendant_or_size_overflow",
+            );
         }
     }
 
@@ -650,10 +720,21 @@ impl Index {
                 child = c.next_sibling;
             }
             let n = &mut self.nodes[id as usize];
+            let was_complete = n.complete;
+            let was_own_complete = n.own_complete;
             n.logical = logical;
             n.allocated = allocated;
             n.complete = complete;
-            id = n.parent;
+            let parent = n.parent;
+            let _ = n;
+            self.trace_complete_transition(
+                id,
+                was_complete,
+                was_own_complete,
+                "Index::recompute_ancestors",
+                "incomplete_descendant_or_size_overflow",
+            );
+            id = parent;
         }
     }
 
@@ -781,5 +862,118 @@ mod tests {
         assert!(!index.nodes[child as usize].own_complete);
         assert!(!index.nodes[child as usize].complete);
         assert!(!index.nodes[0].complete);
+    }
+
+    #[test]
+    fn ports_view_recompute_isolated_from_persistent_sibling_state() {
+        let mut persistent = Index::new("root".into());
+        persistent
+            .refresh_listing(Path::new(""), &[directory("ports", 1)], 1, 32)
+            .unwrap();
+        persistent
+            .refresh_listing(
+                Path::new("ports"),
+                &[directory("game", 2), directory("unvisited", 3)],
+                2,
+                32,
+            )
+            .unwrap();
+        persistent
+            .refresh_listing(Path::new("ports/game"), &[file("data.rom", 10)], 3, 32)
+            .unwrap();
+        persistent
+            .refresh_listing(
+                Path::new("ports/unvisited"),
+                &[file("other.rom", 20)],
+                4,
+                32,
+            )
+            .unwrap();
+        let sibling = persistent.find(Path::new("ports/unvisited")).unwrap();
+        let sibling_before = (
+            persistent.nodes[sibling as usize].logical,
+            persistent.nodes[sibling as usize].complete,
+            persistent.nodes[sibling as usize].aggregate_generation,
+        );
+
+        let mut detailed = Index::new("game".into());
+        detailed
+            .refresh_listing(Path::new(""), &[file("data.rom", 11)], 5, 32)
+            .unwrap();
+        let mut composite = persistent.clone();
+        composite
+            .replace_branch(Path::new("ports/game"), &detailed, 6, 32)
+            .unwrap();
+
+        let persistent_sibling = persistent.find(Path::new("ports/unvisited")).unwrap();
+        let composite_sibling = composite.find(Path::new("ports/unvisited")).unwrap();
+        assert_eq!(
+            (
+                persistent.nodes[persistent_sibling as usize].logical,
+                persistent.nodes[persistent_sibling as usize].complete,
+                persistent.nodes[persistent_sibling as usize].aggregate_generation,
+            ),
+            sibling_before
+        );
+        assert_eq!(
+            (
+                composite.nodes[composite_sibling as usize].logical,
+                composite.nodes[composite_sibling as usize].complete,
+                composite.nodes[composite_sibling as usize].aggregate_generation,
+            ),
+            sibling_before
+        );
+        assert!(persistent.validate_structure());
+        assert!(composite.validate_structure());
+    }
+
+    #[test]
+    fn ports_composite_can_recompute_stale_sibling_without_mutating_persistent_index() {
+        let mut persistent = Index::new("root".into());
+        persistent
+            .refresh_listing(Path::new(""), &[directory("ports", 1)], 1, 32)
+            .unwrap();
+        persistent
+            .refresh_listing(
+                Path::new("ports"),
+                &[directory("game", 2), directory("unvisited", 3)],
+                2,
+                32,
+            )
+            .unwrap();
+        persistent
+            .refresh_listing(Path::new("ports/game"), &[file("data.rom", 10)], 3, 32)
+            .unwrap();
+        persistent
+            .refresh_listing(
+                Path::new("ports/unvisited"),
+                &[file("other.rom", 20)],
+                4,
+                32,
+            )
+            .unwrap();
+        let sibling = persistent.find(Path::new("ports/unvisited")).unwrap();
+        // Diagnostic fixture for a stale aggregate status that a whole-index
+        // hard-link recomputation can resolve while composing a Ports view.
+        persistent.nodes[sibling as usize].own_complete = false;
+        persistent.nodes[sibling as usize].complete = true;
+        persistent.has_links = true;
+
+        let mut detailed = Index::new("game".into());
+        detailed
+            .refresh_listing(Path::new(""), &[file("data.rom", 11)], 5, 32)
+            .unwrap();
+        let mut composite = persistent.clone();
+        composite
+            .replace_branch(Path::new("ports/game"), &detailed, 6, 32)
+            .unwrap();
+
+        let persistent_sibling = persistent.find(Path::new("ports/unvisited")).unwrap();
+        let composite_sibling = composite.find(Path::new("ports/unvisited")).unwrap();
+        assert!(persistent.nodes[persistent_sibling as usize].complete);
+        assert!(!composite.nodes[composite_sibling as usize].complete);
+        assert!(!composite.nodes[composite_sibling as usize].own_complete);
+        assert!(persistent.validate_structure());
+        assert!(composite.validate_structure());
     }
 }

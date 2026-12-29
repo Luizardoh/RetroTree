@@ -569,6 +569,17 @@ impl App {
     }
     fn poll(&mut self) {
         if let Some(snapshot) = self.worker.as_mut().and_then(Worker::poll_snapshot) {
+            let snapshot_identity = std::sync::Arc::as_ptr(&snapshot.index);
+            retrotree::filesystem::cache::smart_trace_event(
+                "snapshot_received_by_ui",
+                format_args!(
+                    "path={} revision={} index_identity={snapshot_identity:p} nodes={} app_generation_before={}",
+                    snapshot.path.display(),
+                    snapshot.revision,
+                    snapshot.index.nodes().len(),
+                    self.generation
+                ),
+            );
             let saved = self
                 .index_snapshot()
                 .map(|old| self.browser.checkpoint(&old, None));
@@ -583,6 +594,15 @@ impl App {
                 self.marked_bytes = self.browser.marked_total(&index);
             }
             self.generation = self.generation.wrapping_add(1);
+            retrotree::filesystem::cache::smart_trace_event(
+                "snapshot_applied_to_ui",
+                format_args!(
+                    "path={} revision={} index_identity={snapshot_identity:p} app_generation={}",
+                    snapshot.path.display(),
+                    snapshot.revision,
+                    self.generation
+                ),
+            );
             self.map_key = None;
             self.dirty = true;
         }
@@ -591,6 +611,20 @@ impl App {
             let was_auto_compacting = self.auto_compacting();
             let operation_failed = result.error.is_some();
             let detail_index = result.view_index;
+            if let Some(index) = detail_index.as_ref() {
+                retrotree::filesystem::cache::smart_trace_event(
+                    "view_index_returned_from_worker",
+                    format_args!(
+                        "index_identity={:p} nodes={} records={}",
+                        std::sync::Arc::as_ptr(index),
+                        index.nodes().len(),
+                        result
+                            .session
+                            .as_ref()
+                            .map_or(0, |session| session.cache_diagnostics().records)
+                    ),
+                );
+            }
             let pending_detail = self.pending_ports_open.take().filter(|path| {
                 self.index_snapshot()
                     .and_then(|index| {
@@ -628,6 +662,23 @@ impl App {
                         .as_ref()
                         .map(|s| std::sync::Arc::clone(&s.index))
                 });
+            if let Some(index) = self.view_index.as_ref() {
+                retrotree::filesystem::cache::smart_trace_event(
+                    "view_index_selected",
+                    format_args!(
+                        "source={} index_identity={:p} nodes={} pending_detail={:?} app_generation={}",
+                        if detail_index.is_some() && pending_detail.is_some() {
+                            "ports_composite"
+                        } else {
+                            "persistent_session"
+                        },
+                        std::sync::Arc::as_ptr(index),
+                        index.nodes().len(),
+                        pending_detail,
+                        self.generation
+                    ),
+                );
+            }
             self.smart_path = None;
             self.roots = result.roots;
             self.capacity = result.capacity;
@@ -898,6 +949,53 @@ impl App {
         self.scene = scene;
         self.dirty = false;
         self.refresh_details();
+        if retrotree::filesystem::cache::smart_trace_enabled() {
+            let rendered_incomplete: Vec<_> = if self.browser.tab == Tab::Map {
+                self.scene
+                    .blocks
+                    .iter()
+                    .filter_map(|visual| match visual.block.target {
+                        Target::Node(id) => {
+                            let node = &index.nodes()[id as usize];
+                            (!node.complete && node.kind == EntryKind::Directory).then(|| {
+                                index
+                                    .relative_path(id)
+                                    .unwrap_or_default()
+                                    .display()
+                                    .to_string()
+                            })
+                        }
+                        Target::Other(_) | Target::Empty(_) => None,
+                    })
+                    .collect()
+            } else {
+                self.list
+                    .iter()
+                    .filter_map(|&id| {
+                        let node = &index.nodes()[id as usize];
+                        (!node.complete && node.kind == EntryKind::Directory).then(|| {
+                            index
+                                .relative_path(id)
+                                .unwrap_or_default()
+                                .display()
+                                .to_string()
+                        })
+                    })
+                    .collect()
+            };
+            retrotree::filesystem::cache::smart_trace_event(
+                "scene_completeness_rendered",
+                format_args!(
+                    "tab={:?} scope={} view_identity={:p} app_generation={} incomplete_visible_count={} paths=[{}]",
+                    self.browser.tab,
+                    self.browser.location.path.display(),
+                    index as *const _,
+                    self.generation,
+                    rendered_incomplete.len(),
+                    rendered_incomplete.join(" | ")
+                ),
+            );
+        }
         if self.session.is_some() {
             retrotree::startup_trace::event(
                 "scene_rebuilt",
@@ -1773,18 +1871,50 @@ impl App {
 
 impl App {
     fn release_ports_detail_if_outside(&mut self) {
-        let Some(prefix) = self.ports_detail_prefix.as_ref() else {
+        let Some(prefix) = self.ports_detail_prefix.clone() else {
             return;
         };
-        if self.browser.location.path.starts_with(prefix) {
+        if self.browser.location.path.starts_with(&prefix) {
             return;
         }
         let checkpoint = self
             .index_snapshot()
             .map(|index| self.browser.checkpoint(&index, None));
+        if let Some(view_index) = self.view_index.as_ref() {
+            retrotree::filesystem::cache::smart_trace_event(
+                "view_index_discard_started",
+                format_args!(
+                    "installation={} index_identity={:p} nodes={} app_generation={}",
+                    prefix.display(),
+                    std::sync::Arc::as_ptr(view_index),
+                    view_index.nodes().len(),
+                    self.generation
+                ),
+            );
+            retrotree::filesystem::cache::smart_trace_ports_siblings(
+                "before_view_index_discard",
+                &prefix,
+                view_index,
+            );
+        }
         self.ports_detail_prefix = None;
         if let Some(session) = &self.session {
             self.view_index = Some(std::sync::Arc::clone(&session.index));
+            retrotree::filesystem::cache::smart_trace_event(
+                "view_index_discarded",
+                format_args!(
+                    "installation={} base_identity={:p} nodes={} cache_revision={}",
+                    prefix.display(),
+                    std::sync::Arc::as_ptr(&session.index),
+                    session.index.nodes().len(),
+                    session.cache_diagnostics().records
+                ),
+            );
+            retrotree::filesystem::cache::smart_trace_ports_siblings(
+                "after_view_index_discard",
+                &prefix,
+                &session.index,
+            );
             if let Some(checkpoint) = checkpoint {
                 self.browser.restore(&session.index, checkpoint);
             } else {

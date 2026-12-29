@@ -11,7 +11,7 @@ Visualizar el espacio ocupado mediante rectángulos proporcionales y jerárquico
 
 ## Requisitos acordados
 
-- Versión candidata del analizador: 0.1.0-alpha.6.5.3. RetroTree Manager conserva su ciclo independiente 0.1.0-alpha.1. El empaquetado toma cada versión de su propio manifiesto Cargo. Alpha 6.5.3 es una compilación experimental de diagnóstico, pendiente de validación Linux ARM64 y física, sin publicación autorizada.
+- Versión candidata del analizador: 0.1.0-alpha.6.5.4. RetroTree Manager conserva su ciclo independiente 0.1.0-alpha.1. El empaquetado toma cada versión de su propio manifiesto Cargo. Alpha 6.5.4 es una compilación experimental de diagnóstico, pendiente de validación Linux ARM64 y física, sin publicación autorizada. Alpha 7 permanece suspendida.
 
 - Arquitectura híbrida aprobada el 21-12-2026. Escáner e índice propios, componentes reutilizables evaluados por separado y caché incremental propia en fase 3. Véase ARCHITECTURE.md y RESEARCH.md.
 - Destino inicial: retroconsola XF40H, SoC Rockchip RK3326, arquitectura ARM64, ROCKNIX. Confirmar versión, nombre de dispositivo, resolución, ABI y backend gráfico reales.

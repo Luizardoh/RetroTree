@@ -61,6 +61,40 @@ pub struct IndexStats {
 }
 
 impl Index {
+    pub(crate) fn trace_complete_transition(
+        &self,
+        id: NodeId,
+        was_complete: bool,
+        was_own_complete: bool,
+        operation: &str,
+        reason: &str,
+    ) {
+        if !was_complete
+            || self.nodes.get(id as usize).is_none_or(|node| node.complete)
+            || !crate::filesystem::cache::smart_trace_enabled()
+        {
+            return;
+        }
+        let node = &self.nodes[id as usize];
+        let path = self.relative_path(id).map_or_else(
+            || "<invalid-node-id>".into(),
+            |path| {
+                if path.as_os_str().is_empty() {
+                    "<root>".into()
+                } else {
+                    path.display().to_string()
+                }
+            },
+        );
+        crate::filesystem::cache::smart_trace_event(
+            "node_became_incomplete",
+            format_args!(
+                "path={path} reason={reason} operation={operation} before_complete=true after_complete=false before_own_complete={was_own_complete} after_own_complete={} identity={:?} aggregate_generation={:?}",
+                node.own_complete, node.identity, node.aggregate_generation
+            ),
+        );
+    }
+
     pub(crate) fn try_add(&mut self, parent: NodeId, entry: Entry) -> std::io::Result<NodeId> {
         self.nodes.try_reserve(1).map_err(std::io::Error::other)?;
         Ok(self.add(parent, entry, true))
@@ -315,9 +349,12 @@ impl Index {
         id
     }
 
-    pub(crate) fn mark_incomplete(&mut self, id: NodeId) {
+    pub(crate) fn mark_incomplete(&mut self, id: NodeId, reason: &str) {
+        let was_complete = self.nodes[id as usize].complete;
+        let was_own_complete = self.nodes[id as usize].own_complete;
         self.nodes[id as usize].complete = false;
         self.nodes[id as usize].own_complete = false;
+        self.trace_complete_transition(id, was_complete, was_own_complete, "scanner", reason);
     }
 
     pub(crate) fn aggregate(&mut self) {
@@ -331,7 +368,10 @@ impl Index {
                 node.complete,
                 node.counted,
             );
+            let parent_id = parent as NodeId;
             let parent = &mut self.nodes[parent];
+            let was_complete = parent.complete;
+            let was_own_complete = parent.own_complete;
             if counted {
                 if let Some(sum) = parent.logical.checked_add(logical) {
                     parent.logical = sum;
@@ -344,6 +384,14 @@ impl Index {
                     .and_then(|a| allocated.and_then(|b| a.checked_add(b)));
             }
             parent.complete &= complete;
+            let _ = parent;
+            self.trace_complete_transition(
+                parent_id,
+                was_complete,
+                was_own_complete,
+                "Index::aggregate",
+                "incomplete_descendant_or_size_overflow",
+            );
         }
     }
 }

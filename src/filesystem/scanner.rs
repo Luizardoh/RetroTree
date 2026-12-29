@@ -326,7 +326,7 @@ pub(crate) fn scan(
         // No unfinished branch may be presented as complete.
         for id in 0..index.nodes().len() {
             if index.nodes()[id].kind == EntryKind::Directory {
-                index.mark_incomplete(id as NodeId);
+                index.mark_incomplete(id as NodeId, "scan_cancelled_or_unfinished_work");
             }
         }
     }
@@ -355,7 +355,7 @@ fn issue(
     limits: ScanLimits,
     progress: &mut ScanProgress,
 ) {
-    index.mark_incomplete(id);
+    index.mark_incomplete(id, &message);
     progress.errors += 1;
     if issues.len() < limits.max_errors {
         if std::env::var_os("RETROTREE_SMART_TRACE").is_some() {

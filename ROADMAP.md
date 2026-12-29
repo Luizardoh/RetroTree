@@ -60,6 +60,8 @@ La discrepancia de tamaños vista físicamente aún no se considera corregida ni
 
 ### Estabilización previa a Beta 1
 
+RT-023 continúa abierta tras la reproducción intermitente de input fantasma en Alpha 6.5.3. Alpha 7 permanece suspendida hasta recuperar la estabilidad y completar la validación física en XF40H. Se mantienen las asignaciones existentes de Alpha 7–9.
+
 La ronda de pruebas funcionales de Alpha 5 quedó cerrada por confirmación del usuario. El cierre no cambia el estado individual de las incidencias de BUGS.md. La auditoría de RT-001–RT-014 recomienda distribuir la estabilización entre versiones acotadas. No hay una versión reservada para internacionalización.
 
 | ID | Prioridad recomendada | Bloque | Dependencias | Orden / objetivo | Justificación y esfuerzo | Beta 1 |

@@ -1,5 +1,21 @@
 # RetroTree — progreso y registro de decisiones
 
+### Alpha 6.5.4 — diagnóstico de completitud y vistas Ports
+
+- Alpha 7 permanece suspendida. No se cambia ni se mueve el tag ya publicado de Alpha 6.5.3. Analyzer incrementado localmente a `0.1.0-alpha.6.5.4`; Manager conserva `0.1.0-alpha.1`.
+- `RETROTREE_SMART_TRACE=1` registra transiciones true→false de `Node.complete` con ruta, causa y operación, incluidas invalidaciones directas, cambios de identidad/mtime, recomputación de ancestros, límites/errores de escaneo y ramas reemplazadas.
+- Se añaden identidades/revisiones de snapshots publicados, recibidos y aplicados. La composición y descarte del índice de Ports registran identidad del índice base y compuesto, revisión del journal y estado de cada rama hermana antes y después. La escena registra qué ramas incompletas realmente tomó para dibujar.
+- Se registran tamaños lógicos/físicos y generaciones de agregados, junto con estados incompletos tras escritura/replay del journal, escritura inicial de la caché y compactación. Los detalles se mantienen optativos y protegidos por la comprobación única de `RETROTREE_SMART_TRACE`.
+- Añadidas pruebas controladas para aislar el estado de ramas hermanas entre índice persistente y vista compuesta, incluyendo un caso diagnóstico en que una recomputación del índice compuesto cambia un estado obsoleto solo en esa vista. Esto no establece que sea la causa física.
+- La XF40H reportó 148.52 MiB residentes en reposo y un pico de 198.01 MiB. Los ocho hilos observados fueron el hilo principal y siete del controlador Mali; no hay evidencia de workers de escaneo acumulados. No se tocó el backend gráfico ni se atribuyó el consumo a una fuga.
+- Validación Windows offline y bloqueada de Alpha 6.5.4: formato, Clippy con `-D warnings`, `cargo test --workspace --all-targets` (163 pruebas) y compilación release pasaron. La prueba diagnóstica con `RETROTREE_SMART_TRACE=1` emitió ruta, operación y causa en el caso controlado de un hermano que pasa a incompleto solo al recomputar una vista compuesta. Una prueba UI con `RETROTREE_SMART_TRACE=1` también registró el índice compuesto, su selección, las escenas Mapa/Lista y su descarte al volver a Ports. La traza física XF40H y los workflows Linux/ARM64 siguen pendientes. Solo se compiló el binario Release Windows, no el paquete ARM64. No se hizo push, tag, release ni commit.
+
+### RT-023 — persistencia del input fantasma en Alpha 6.5.3
+
+- En XF40H, RK3326, ROCKNIX/AURKNIX, el usuario reproduce intermitentemente movimiento sostenido tras A/B. Predomina derecha en Treemap y arriba en Lista y menús; también se observan las direcciones opuestas.
+- Otra entrada detiene el movimiento. La causa permanece abierta, incluido el posible drift físico sin descarte instrumental. No se han informado eliminaciones accidentales.
+- Alpha 7 continúa suspendida. Esta actualización es documental y no asigna una versión de resolución.
+
 ### Auditoría de agregados Ports y compactación automática
 
 - La ruta de carga inicial en `src/filesystem/cache/mod.rs` calcula los agregados de cada instalación mediante `Index::aggregate_directory` antes de descartar los descendientes detallados. Esto ocurre con Deep Ports activado y desactivado. Con Deep Ports activado también se guarda un segmento de detalle. `src/filesystem/cache/codec.rs` serializa y restaura los tamaños lógico/físico de los nodos agregados.
@@ -574,3 +590,13 @@ Aceptación del usuario: 2026-12-21. La detección de mando físico y la verific
 - La prueba de actualización compara una instalación anterior con retrotree::VERSION mediante la selección SemVer y el planificador real. La consistencia de versión del Manager con el workflow se comprueba por separado.
 - Se añaden regresiones para alpha.6, alpha.6.5, alpha.6.5.1, identificadores numéricos posteriores y alpha.7. No cambian el código funcional ni las versiones.
 - Validación Windows con dependencias bloqueadas y offline. La prueba física en XF40H y el workflow ARM64 siguen pendientes. Se incorporó a main desde `manager/m2-online` mediante el commit de pruebas `6bebcec`, sin traer las funciones M2 de esa rama.
+
+### Auditoría de aceptación de caché — Alpha 6.5 a 6.5.3
+
+- Comparados los refs `v0.1.0-alpha.6.5`, `.6.5.1`, `.6.5.2` y `.6.5.3`. Los cuatro declaran `RTCACHE4` con versión de formato 2. No hay una invalidación ligada a la versión del ejecutable. El nombre de caché deriva de la identidad serializada de la raíz/volumen, no de Cargo.
+- La apertura acepta formatos `RTCACHE4` versión 1 y 2. Un cambio de versión del producto dentro de esta serie no exige reindexación. El formato antiguo `RTCACHE3` se detecta explícitamente y provoca regeneración. Modo Completo solicita un escaneo por su propia configuración; con Smart/Manual, la caché ausente también deriva a escaneo inicial.
+- Una caché RTCACHE4 con cabecera, identidad, base o journal inválidos actualmente devuelve error. No se convierte en un escaneo total silencioso. Un journal con cola incompleta puede recuperar los registros completos anteriores y marcar `recovered_tail`; esto no es por sí mismo reconstrucción completa.
+- Smart sobre una caché aceptada distingue carpetas nuevas, ramas marcadas incompletas y comprobaciones superficiales. Una diferencia observable de metadata dispara reconciliación, con el campo cambiado ya disponible en la traza. Por ello, un recorrido profundo puede venir de recuperación de rama o nueva rama, y no implica rechazo de caché.
+- Se amplió `RETROTREE_SMART_TRACE=1` para informar solicitud de apertura, caché ausente, reconstrucción por modo completo o migración RTCACHE3, aceptación/rechazo de cabecera/base, error de replay de journal, cola recuperada y resultado del escaneo inicial. La lógica de aceptación y los errores retornados se conservaron.
+- Validación Windows offline y bloqueada: `cargo fmt --all`, `cargo check --workspace --all-targets --locked --offline`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` y `cargo test --workspace --all-targets --locked --offline` pasaron. Resultado de pruebas: 161 aprobadas, ninguna fallida. No se ejecutó validación ARM64 ni prueba física.
+- Pendiente: la instrumentación recién agregada está en el worktree y no forma parte del tag ya publicado `v0.1.0-alpha.6.5.3` (que apunta a `e3e4a2b`). Para obtener estas trazas en XF40H se requiere compilar este cambio. No se movió el tag ni se creó commit.
