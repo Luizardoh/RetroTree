@@ -69,9 +69,24 @@ pub enum Job {
     SmartRefresh,
     Delete(Vec<DeleteTarget>),
     Compact,
-    AutoCompact,
+    AutoCompact(CompactionTrigger),
     LoadPortsDetails(PathBuf, bool),
     ConfigureDeepPorts(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionTrigger {
+    PendingJournal,
+    NormalExit,
+}
+
+impl CompactionTrigger {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PendingJournal => "journal persistente pendiente",
+            Self::NormalExit => "salida normal",
+        }
+    }
 }
 pub struct ResultData {
     pub session: Option<Session>,
@@ -156,7 +171,7 @@ impl Worker {
                 Job::SmartRefresh => "smart_refresh",
                 Job::Delete(_) => "delete",
                 Job::Compact => "compact",
-                Job::AutoCompact => "auto_compact",
+                Job::AutoCompact(_) => "auto_compact",
                 Job::LoadPortsDetails(_, _) => "load_ports_details",
                 Job::ConfigureDeepPorts(true) => "enable_deep_ports",
                 Job::ConfigureDeepPorts(false) => "disable_deep_ports",
@@ -342,7 +357,7 @@ impl Worker {
                         .as_mut()
                         .ok_or_else(|| std::io::Error::other("sin índice"))?
                         .compact(&c)?,
-                    Job::AutoCompact => {
+                    Job::AutoCompact(trigger) => {
                         let active = session
                             .as_mut()
                             .ok_or_else(|| std::io::Error::other("sin índice"))?;
@@ -354,7 +369,8 @@ impl Worker {
                         retrotree::startup_trace::event(
                             "automatic_cache_compaction_started",
                             format_args!(
-                                "reason={} base_bytes={} journal_bytes={} records={} replay_ms={} nodes={}",
+                                "trigger={} decision={} base_bytes={} journal_bytes={} records={} replay_ms={} nodes={}",
+                                trigger.label(),
                                 active.automatic_compaction_decision().label(),
                                 diagnostics.base_bytes,
                                 diagnostics.journal_bytes,

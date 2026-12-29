@@ -7,7 +7,8 @@ Alpha builds are experimental and do not constitute the first official public Be
 ## [Unreleased]
 
 ### Added
-- Compact large, expensive cache journals in a background worker after the first map is presented, with threshold-based scheduling and startup diagnostics.
+- Compact the cache on the existing worker after persistent index changes and before a normal exit, while keeping navigation available during background compaction.
+- Trace compaction triggers, duration, cache sizes, consolidated records, results, and skip reasons through the existing startup diagnostics.
 
 ### Fixed
 - Invalidate a changed directory's aggregate completeness when replaying a small delta or refreshing its immediate listing, preserving that state across cache compaction.

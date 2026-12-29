@@ -364,6 +364,7 @@ struct App {
     unit: usize,
     running: bool,
     closing: bool,
+    exit_compaction_started: bool,
     started: Instant,
     checkpoint: Option<retrotree::browser::Checkpoint>,
     generation: u64,
@@ -405,7 +406,7 @@ impl App {
     }
 
     fn auto_compacting(&self) -> bool {
-        self.worker.is_some() && self.activity == "Mantenimiento de caché en segundo plano…"
+        self.worker.is_some() && self.activity == "Compactando caché…"
     }
 
     fn ports_loading(&self) -> bool {
@@ -454,6 +455,7 @@ impl App {
             unit: 0,
             running: true,
             closing: false,
+            exit_compaction_started: false,
             started: Instant::now(),
             checkpoint: None,
             generation: 0,
@@ -488,8 +490,7 @@ impl App {
             Job::Update(_, false) => "Comprobando cambios…",
             Job::SmartRefresh => "Verificando cambios detectables…",
             Job::Delete(_) => "Eliminando…",
-            Job::Compact => "Compactando caché…",
-            Job::AutoCompact => "Mantenimiento de caché en segundo plano…",
+            Job::Compact | Job::AutoCompact(_) => "Compactando caché…",
             Job::LoadPortsDetails(_, _) => "Cargando detalle de Ports…",
             Job::ConfigureDeepPorts(_) => "Preparando caché detallada de Ports…",
         };
@@ -500,7 +501,7 @@ impl App {
             job,
             Job::Update(..)
                 | Job::Compact
-                | Job::AutoCompact
+                | Job::AutoCompact(_)
                 | Job::Delete(..)
                 | Job::LoadPortsDetails(..)
         ) {
@@ -531,10 +532,40 @@ impl App {
         if let Some(w) = &self.worker {
             w.cancel();
             self.closing = true;
-            self.message = "Cerrando".into();
+            self.message = "Finalizando el trabajo pendiente…".into();
+        } else if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.automatic_compaction_due())
+        {
+            self.closing = true;
+            self.exit_compaction_started = true;
+            self.start(Job::AutoCompact(worker::CompactionTrigger::NormalExit));
+            self.message = "Compactando caché antes de cerrar…".into();
         } else {
+            self.trace_exit_compaction_skip();
             self.running = false;
         }
+    }
+
+    fn trace_exit_compaction_skip(&self) {
+        let Some(session) = &self.session else {
+            retrotree::startup_trace::event(
+                "automatic_cache_compaction_skipped",
+                "trigger=normal_exit reason=no_session",
+            );
+            return;
+        };
+        let diagnostics = session.cache_diagnostics();
+        retrotree::startup_trace::event(
+            "automatic_cache_compaction_skipped",
+            format_args!(
+                "trigger=normal_exit reason={} journal_bytes={} records={}",
+                session.automatic_compaction_decision().label(),
+                diagnostics.journal_bytes,
+                diagnostics.records
+            ),
+        );
     }
     fn poll(&mut self) {
         if let Some(snapshot) = self.worker.as_mut().and_then(Worker::poll_snapshot) {
@@ -612,9 +643,9 @@ impl App {
             }
             .unwrap_or_else(|| "Operación completada".into());
             if was_auto_compacting && !operation_failed {
-                self.message = "Mantenimiento de caché completado".into();
+                self.message = "Compactación de caché completada".into();
             } else if was_auto_compacting && operation_failed {
-                self.message = "Mantenimiento de caché no completado".into();
+                self.message = "No se pudo compactar la caché".into();
             }
             if result.operation_cancelled {
                 self.message = "Cancelada; los elementos ya eliminados son permanentes".into();
@@ -690,7 +721,8 @@ impl App {
                 self.row = 0;
             }
             self.dirty = true;
-            if check_cache
+            if !self.closing
+                && check_cache
                 && self.mode == Mode::Smart
                 && self
                     .session
@@ -701,8 +733,21 @@ impl App {
                 self.rebuild_scene();
                 self.start(Job::SmartRefresh);
             }
-            if self.closing {
-                self.running = false;
+            if self.closing && self.worker.is_none() {
+                let pending = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.automatic_compaction_due());
+                if pending && !self.exit_compaction_started {
+                    self.exit_compaction_started = true;
+                    self.start(Job::AutoCompact(worker::CompactionTrigger::NormalExit));
+                    self.message = "Compactando caché antes de cerrar…".into();
+                } else {
+                    if !self.exit_compaction_started {
+                        self.trace_exit_compaction_skip();
+                    }
+                    self.running = false;
+                }
             }
         }
     }
@@ -2633,7 +2678,7 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
     let mut first_frame_presented = false;
     let mut first_treemap_draw_complete = false;
     let mut first_treemap_presented = false;
-    let mut last_compaction_check_bytes = None;
+    let mut last_compaction_check = None;
     let mut captures = Vec::new();
     let capture_dir = std::env::var_os("RETROTREE_CAPTURE_DIR").map(PathBuf::from);
     // The visual smoke covers the two primary console layouts.
@@ -2972,12 +3017,27 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
             }
         }
         if first_treemap_presented
+            && !app.closing
             && app.worker.is_none()
             && let Some(session) = &app.session
-            && last_compaction_check_bytes != Some(session.disk_bytes)
+            && {
+                let diagnostics = session.cache_diagnostics();
+                let state = (
+                    session.disk_bytes,
+                    diagnostics.base_bytes,
+                    diagnostics.journal_bytes,
+                    diagnostics.records,
+                );
+                last_compaction_check != Some(state)
+            }
         {
-            last_compaction_check_bytes = Some(session.disk_bytes);
             let diagnostics = session.cache_diagnostics();
+            last_compaction_check = Some((
+                session.disk_bytes,
+                diagnostics.base_bytes,
+                diagnostics.journal_bytes,
+                diagnostics.records,
+            ));
             let decision = session.automatic_compaction_decision();
             retrotree::startup_trace::event(
                 "automatic_cache_compaction_policy_checked",
@@ -2992,7 +3052,7 @@ pub fn run(root: Option<PathBuf>, dir: Option<PathBuf>, smoke: bool) -> Result<(
                 ),
             );
             if decision == retrotree::filesystem::cache::CacheCompactionDecision::Ready {
-                app.start(Job::AutoCompact);
+                app.start(Job::AutoCompact(worker::CompactionTrigger::PendingJournal));
             }
         }
         if smoke && app.worker.is_none() && app.session.is_none() {
@@ -3264,6 +3324,81 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn normal_exit_compacts_pending_cache_before_closing() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-exit-compact-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(root.join("branch")).unwrap();
+        fs::write(root.join("branch/game.rom"), b"fixture").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &cancel,
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        session.mark_stale(Path::new("branch")).unwrap();
+        assert!(session.automatic_compaction_due());
+
+        let mut app = App::new(None, Some(cache_dir.clone()), 640, 480);
+        app.session = Some(session);
+        app.request_exit();
+        assert!(app.closing);
+        assert!(app.worker.is_some());
+        assert_eq!(app.activity, "Compactando caché…");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.running && Instant::now() < deadline {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.running, "normal exit did not finish compaction");
+        let session = app.session.as_ref().expect("worker returns the session");
+        assert_eq!(session.cache_diagnostics().journal_bytes, 0);
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn normal_exit_without_pending_cache_work_closes_immediately() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-exit-clean-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        let session = retrotree::filesystem::cache::open(
+            &root,
+            &cache_dir,
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::default(),
+        )
+        .unwrap();
+        let mut app = App::new(None, Some(cache_dir), 640, 480);
+        app.session = Some(session);
+        app.request_exit();
+        assert!(!app.running);
+        assert!(app.worker.is_none());
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn start_select_exit_chord_works_in_both_press_orders_without_actions() {
         assert_eq!(button(Button::Start), Some(Action::Start));

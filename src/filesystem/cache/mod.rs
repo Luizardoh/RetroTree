@@ -20,8 +20,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_DISK: u64 = 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 10_000;
-const AUTO_COMPACT_MIN_JOURNAL_BYTES: u64 = 4 * 1024 * 1024;
-const AUTO_COMPACT_MIN_RECORDS: usize = 512;
 
 fn now() -> u64 {
     SystemTime::now()
@@ -148,9 +146,6 @@ pub enum CacheCompactionDecision {
     NotPersistent,
     InvalidSession,
     NoJournal,
-    TooFewRecords,
-    JournalTooSmall,
-    JournalSmallerThanBase,
     Ready,
 }
 
@@ -160,10 +155,7 @@ impl CacheCompactionDecision {
             Self::NotPersistent => "sesión sin persistencia",
             Self::InvalidSession => "sesión inválida",
             Self::NoJournal => "sin journal que consolidar",
-            Self::TooFewRecords => "menos de 512 registros",
-            Self::JournalTooSmall => "journal menor de 4 MiB",
-            Self::JournalSmallerThanBase => "journal menor que la base",
-            Self::Ready => "umbral adaptativo alcanzado",
+            Self::Ready => "hay modificaciones persistentes pendientes",
         }
     }
 }
@@ -217,15 +209,6 @@ impl Session {
         }
         if self.journal_bytes == 0 {
             return CacheCompactionDecision::NoJournal;
-        }
-        if self.records < AUTO_COMPACT_MIN_RECORDS {
-            return CacheCompactionDecision::TooFewRecords;
-        }
-        if self.journal_bytes < AUTO_COMPACT_MIN_JOURNAL_BYTES {
-            return CacheCompactionDecision::JournalTooSmall;
-        }
-        if self.journal_bytes < self.base_bytes {
-            return CacheCompactionDecision::JournalSmallerThanBase;
         }
         CacheCompactionDecision::Ready
     }
@@ -1674,7 +1657,430 @@ mod tests {
     }
 
     #[test]
-    fn automatic_compaction_requires_all_conservative_thresholds() {
+    fn compaction_preserves_ports_aggregate_sizes_and_completion_in_both_modes() {
+        use std::collections::BTreeMap;
+
+        fn semantic(index: &Index) -> BTreeMap<PathBuf, (u64, Option<u64>, bool, bool, bool)> {
+            index
+                .nodes()
+                .iter()
+                .enumerate()
+                .filter_map(|(id, node)| {
+                    let path = index.relative_path(id as u32)?;
+                    Some((
+                        path,
+                        (
+                            node.logical,
+                            node.allocated,
+                            node.complete,
+                            node.own_complete,
+                            node.aggregate_generation.is_some(),
+                        ),
+                    ))
+                })
+                .collect()
+        }
+
+        for deep_ports in [false, true] {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "retrotree-compact-ports-{}-{nonce}-{deep_ports}",
+                std::process::id()
+            ));
+            let root = dir.join("root");
+            let cache_path = dir.join("cache");
+            fs::create_dir_all(root.join("ports/game/left")).unwrap();
+            fs::create_dir_all(root.join("ports/game/right")).unwrap();
+            fs::create_dir_all(root.join("sibling")).unwrap();
+            fs::write(root.join("ports/game/left/four.bin"), [1; 4]).unwrap();
+            fs::write(root.join("ports/game/right/eight.bin"), [2; 8]).unwrap();
+            fs::write(root.join("sibling/keep.bin"), [3; 3]).unwrap();
+            let cancel = AtomicBool::new(false);
+            let progress = Mutex::new(ScanProgress::default());
+            let mut session =
+                open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                    .unwrap();
+            let aggregate = session.index.find(Path::new("ports/game")).unwrap();
+            assert_eq!(session.index.nodes()[aggregate as usize].logical, 12);
+            assert!(
+                session.index.nodes()[aggregate as usize]
+                    .aggregate_generation
+                    .is_some()
+            );
+
+            session.mark_stale(Path::new("sibling")).unwrap();
+            let before = semantic(&session.index);
+            assert!(session.cache_diagnostics().journal_bytes > 0);
+            session.compact(&cancel).unwrap();
+            assert_eq!(semantic(&session.index), before);
+            assert_eq!(session.cache_diagnostics().journal_bytes, 0);
+            drop(session);
+
+            let reopened =
+                open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                    .unwrap();
+            assert_eq!(semantic(&reopened.index), before);
+            let aggregate = reopened.index.find(Path::new("ports/game")).unwrap();
+            assert_eq!(reopened.index.nodes()[aggregate as usize].logical, 12);
+            drop(reopened);
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn smart_ports_aggregate_reconciles_direct_file_change_across_reopen_and_compaction() {
+        const MIB: usize = 1024 * 1024;
+        const EXPECTED_LOGICAL: u64 = 28 * MIB as u64;
+
+        fn create_sized_file(path: &Path, mebibytes: usize) {
+            fs::write(path, vec![0x5a; mebibytes * MIB]).unwrap();
+        }
+
+        fn allocated_bytes(paths: &[PathBuf]) -> Option<u64> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                Some(
+                    paths
+                        .iter()
+                        .map(|path| fs::metadata(path).unwrap().blocks() * 512)
+                        .sum(),
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = paths;
+                None
+            }
+        }
+
+        fn assert_aggregate(
+            session: &Session,
+            path: &Path,
+            expected: u64,
+            expected_allocated: Option<u64>,
+        ) {
+            let id = session
+                .index
+                .find(path)
+                .expect("Ports installation is indexed");
+            let node = &session.index.nodes()[id as usize];
+            assert_eq!(node.logical, expected, "logical aggregate at {path:?}");
+            assert_eq!(
+                node.allocated, expected_allocated,
+                "allocated aggregate at {path:?}"
+            );
+            assert!(node.complete, "aggregate remains incomplete at {path:?}");
+            assert!(node.own_complete, "own listing is incomplete at {path:?}");
+        }
+
+        for deep_ports in [false, true] {
+            for compact_between_steps in [false, true] {
+                let nonce = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!(
+                    "retrotree-smart-ports-aggregate-{}-{nonce}-{deep_ports}-{compact_between_steps}",
+                    std::process::id()
+                ));
+                let root = dir.join("root");
+                let cache_path = dir.join("cache");
+                let install = Path::new("ports/RetroTree_TEST_PORT");
+                fs::create_dir_all(root.join("ports")).unwrap();
+                let cancel = AtomicBool::new(false);
+                let progress = Mutex::new(ScanProgress::default());
+
+                // The initial full scan knows Ports but not the fictional install.
+                let mut session =
+                    open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                        .unwrap();
+                fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/left")).unwrap();
+                fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/right")).unwrap();
+                create_sized_file(&root.join("ports/RetroTree_TEST_PORT/left/four.bin"), 4);
+                create_sized_file(&root.join("ports/RetroTree_TEST_PORT/right/eight.bin"), 8);
+                let first_allocated = allocated_bytes(&[
+                    root.join("ports/RetroTree_TEST_PORT/left/four.bin"),
+                    root.join("ports/RetroTree_TEST_PORT/right/eight.bin"),
+                ]);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+
+                let discovered = session.smart_refresh(&cancel, &progress).unwrap();
+                assert!(discovered.directories_changed > 0);
+                assert_aggregate(&session, install, (12 * MIB) as u64, first_allocated);
+                assert!(session.automatic_compaction_due());
+                if compact_between_steps {
+                    session.compact(&cancel).unwrap();
+                    assert!(!session.automatic_compaction_due());
+                }
+                drop(session);
+
+                // Reopen is the persistence boundary from the physical test.
+                let mut session =
+                    open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                        .unwrap();
+                assert_aggregate(&session, install, (12 * MIB) as u64, first_allocated);
+                create_sized_file(
+                    &root.join("ports/RetroTree_TEST_PORT/direct-sixteen.bin"),
+                    16,
+                );
+                let final_allocated = allocated_bytes(&[
+                    root.join("ports/RetroTree_TEST_PORT/left/four.bin"),
+                    root.join("ports/RetroTree_TEST_PORT/right/eight.bin"),
+                    root.join("ports/RetroTree_TEST_PORT/direct-sixteen.bin"),
+                ]);
+
+                // Force an observable parent listing change so Smart reaches the
+                // installation's changed stamp, matching the recorded root/Ports
+                // observations without relying on filesystem timestamp granularity.
+                let marker = root.join("ports/.retrotree-test-marker");
+                fs::write(&marker, b"temporary").unwrap();
+                fs::remove_file(marker).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+
+                let mut published = Vec::new();
+                let refreshed = session
+                    .smart_refresh_with_snapshot(
+                        &cancel,
+                        &progress,
+                        &mut |index, changed_path, reason| {
+                            let state = index.find(install).map(|id| {
+                                let node = &index.nodes()[id as usize];
+                                (
+                                    node.logical,
+                                    node.allocated,
+                                    node.complete,
+                                    node.own_complete,
+                                )
+                            });
+                            published.push((changed_path, reason, state));
+                        },
+                    )
+                    .unwrap();
+                assert!(refreshed.directories_checked >= 3);
+                assert!(refreshed.directories_changed > 0);
+                assert_aggregate(&session, install, EXPECTED_LOGICAL, final_allocated);
+                assert!(session.automatic_compaction_due());
+                assert!(published.iter().any(|(path, reason, _)| {
+                    path == install && *reason == SmartCheckReason::ObservableChange
+                }));
+                assert!(
+                    published.iter().any(|(path, _, state)| {
+                        path == install
+                            && state.is_some_and(|(logical, _, complete, _)| {
+                                logical == (16 * MIB) as u64 && !complete
+                            })
+                    }),
+                    "Smart did not publish the expected incomplete intermediate aggregate"
+                );
+                assert!(published.iter().any(|(path, _, state)| {
+                    path == Path::new("ports/RetroTree_TEST_PORT/left") && state.is_some()
+                }));
+                assert!(published.iter().any(|(path, _, state)| {
+                    path == Path::new("ports/RetroTree_TEST_PORT/right") && state.is_some()
+                }));
+
+                if compact_between_steps {
+                    session.compact(&cancel).unwrap();
+                    assert!(!session.automatic_compaction_due());
+                }
+                drop(session);
+
+                let mut reopened =
+                    open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                        .unwrap();
+                assert_aggregate(&reopened, install, EXPECTED_LOGICAL, final_allocated);
+
+                // Loading the detailed view represents entering the installation
+                // and its child directories. It must not lose the main aggregate.
+                let detail = reopened
+                    .ports_detail_view(install, false, &cancel, &progress)
+                    .unwrap();
+                assert_eq!(
+                    detail.nodes()[detail.find(install).unwrap() as usize].logical,
+                    EXPECTED_LOGICAL
+                );
+                for child in ["left", "right"] {
+                    assert!(
+                        detail
+                            .find(&install.join(child))
+                            .is_some_and(|id| detail.nodes()[id as usize].complete)
+                    );
+                }
+                assert_aggregate(&reopened, install, EXPECTED_LOGICAL, final_allocated);
+                drop(reopened);
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn manual_recursive_update_and_complete_scan_preserve_ports_aggregates() {
+        const MIB: usize = 1024 * 1024;
+
+        fn create_sized_file(path: &Path, mebibytes: usize) {
+            fs::write(path, vec![0x3c; mebibytes * MIB]).unwrap();
+        }
+
+        for deep_ports in [false, true] {
+            for compact_manual_result in [false, true] {
+                let nonce = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!(
+                    "retrotree-manual-ports-aggregate-{}-{nonce}-{deep_ports}-{compact_manual_result}",
+                    std::process::id()
+                ));
+                let root = dir.join("root");
+                let cache_path = dir.join("cache");
+                let complete_cache_path = dir.join("complete-cache");
+                let install = Path::new("ports/RetroTree_TEST_PORT");
+                fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/left")).unwrap();
+                fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/right")).unwrap();
+                create_sized_file(&root.join("ports/RetroTree_TEST_PORT/left/four.bin"), 4);
+                create_sized_file(&root.join("ports/RetroTree_TEST_PORT/right/eight.bin"), 8);
+                let cancel = AtomicBool::new(false);
+                let progress = Mutex::new(ScanProgress::default());
+                let mut manual =
+                    open_with_options(&root, &cache_path, false, deep_ports, &cancel, &progress)
+                        .unwrap();
+                let id = manual.index.find(install).unwrap();
+                assert_eq!(manual.index.nodes()[id as usize].logical, (12 * MIB) as u64);
+                create_sized_file(
+                    &root.join("ports/RetroTree_TEST_PORT/direct-sixteen.bin"),
+                    16,
+                );
+                manual.update(install, true, &cancel, &progress).unwrap();
+                let id = manual.index.find(install).unwrap();
+                assert_eq!(manual.index.nodes()[id as usize].logical, (28 * MIB) as u64);
+                assert!(manual.index.nodes()[id as usize].complete);
+                if compact_manual_result {
+                    manual.compact(&cancel).unwrap();
+                } else {
+                    assert!(manual.automatic_compaction_due());
+                }
+                drop(manual);
+
+                let complete = open_with_options(
+                    &root,
+                    &complete_cache_path,
+                    false,
+                    deep_ports,
+                    &cancel,
+                    &progress,
+                )
+                .unwrap();
+                let id = complete.index.find(install).unwrap();
+                assert_eq!(
+                    complete.index.nodes()[id as usize].logical,
+                    (28 * MIB) as u64
+                );
+                assert!(complete.index.nodes()[id as usize].complete);
+                assert!(!complete.automatic_compaction_due());
+                drop(complete);
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn smart_does_not_descend_to_nested_ports_change_until_parent_is_opened() {
+        for compact_after_navigation in [false, true] {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "retrotree-smart-nested-ports-change-{}-{nonce}-{compact_after_navigation}",
+                std::process::id()
+            ));
+            let root = dir.join("root");
+            let cache_path = dir.join("cache");
+            let install = Path::new("ports/RetroTree_TEST_PORT");
+            fs::create_dir_all(root.join("ports")).unwrap();
+            let cancel = AtomicBool::new(false);
+            let progress = Mutex::new(ScanProgress::default());
+            let mut session =
+                open_with_options(&root, &cache_path, false, false, &cancel, &progress).unwrap();
+
+            fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/left")).unwrap();
+            fs::create_dir_all(root.join("ports/RetroTree_TEST_PORT/right")).unwrap();
+            fs::write(
+                root.join("ports/RetroTree_TEST_PORT/left/four.bin"),
+                vec![1; 4],
+            )
+            .unwrap();
+            fs::write(
+                root.join("ports/RetroTree_TEST_PORT/right/eight.bin"),
+                vec![2; 8],
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            session.smart_refresh(&cancel, &progress).unwrap();
+            let install_id = session.index.find(install).unwrap();
+            assert_eq!(session.index.nodes()[install_id as usize].logical, 12);
+            assert!(session.index.nodes()[install_id as usize].complete);
+            drop(session);
+
+            let mut session =
+                open_with_options(&root, &cache_path, false, false, &cancel, &progress).unwrap();
+            let before_smart = session.cache_diagnostics();
+            fs::write(
+                root.join("ports/RetroTree_TEST_PORT/direct-sixteen.bin"),
+                vec![3; 16],
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+
+            // A deep child edit does not change the immediate `ports` listing.
+            // Smart therefore performs only the root surface check here.
+            let stats = session.smart_refresh(&cancel, &progress).unwrap();
+            assert_eq!(stats.directories_checked, 1);
+            assert_eq!(stats.directories_changed, 0);
+            let install_id = session.index.find(install).unwrap();
+            assert_eq!(session.index.nodes()[install_id as usize].logical, 12);
+            assert!(session.index.nodes()[install_id as usize].complete);
+            let after_smart = session.cache_diagnostics();
+            assert_eq!(after_smart.journal_bytes, before_smart.journal_bytes);
+            assert_eq!(after_smart.records, before_smart.records);
+
+            // Opening the installation checks its real Ports parent and then
+            // scans the detail. This navigation path discovers the direct file.
+            let detail = session
+                .ports_detail_view(install, true, &cancel, &progress)
+                .unwrap();
+            assert_eq!(
+                detail.nodes()[detail.find(install).unwrap() as usize].logical,
+                28
+            );
+            assert!(detail.find(&install.join("left/four.bin")).is_some());
+            assert!(detail.find(&install.join("right/eight.bin")).is_some());
+            let install_id = session.index.find(install).unwrap();
+            assert_eq!(session.index.nodes()[install_id as usize].logical, 28);
+            assert!(session.index.nodes()[install_id as usize].complete);
+            assert!(session.automatic_compaction_due());
+            if compact_after_navigation {
+                session.compact(&cancel).unwrap();
+                assert!(!session.automatic_compaction_due());
+            }
+            drop(session);
+
+            let reopened =
+                open_with_options(&root, &cache_path, false, false, &cancel, &progress).unwrap();
+            let install_id = reopened.index.find(install).unwrap();
+            assert_eq!(reopened.index.nodes()[install_id as usize].logical, 28);
+            assert!(reopened.index.nodes()[install_id as usize].complete);
+            drop(reopened);
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn automatic_compaction_runs_for_any_pending_journal() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1695,13 +2101,18 @@ mod tests {
         )
         .unwrap();
         assert!(!session.automatic_compaction_due());
-
-        session.records = AUTO_COMPACT_MIN_RECORDS;
-        session.base_bytes = 2 * 1024 * 1024;
-        session.journal_bytes = AUTO_COMPACT_MIN_JOURNAL_BYTES;
+        assert_eq!(
+            session.automatic_compaction_decision(),
+            CacheCompactionDecision::NoJournal
+        );
+        session.records = 1;
+        session.journal_bytes = 1;
+        session.base_bytes = 8 * 1024 * 1024;
         assert!(session.automatic_compaction_due());
-        session.journal_bytes = session.base_bytes - 1;
-        assert!(!session.automatic_compaction_due());
+        assert_eq!(
+            session.automatic_compaction_decision(),
+            CacheCompactionDecision::Ready
+        );
         drop(session);
         let _ = fs::remove_dir_all(dir);
     }
@@ -2120,7 +2531,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(session.cache_diagnostics().records, 128);
-        assert!(!session.automatic_compaction_due());
+        assert!(session.automatic_compaction_due());
         let branch = session.index.find(Path::new("branch")).unwrap();
         let expected_entries = session.index.subtree_entries(branch);
         assert_eq!(expected_entries, 129);
