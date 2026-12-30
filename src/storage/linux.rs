@@ -48,7 +48,7 @@ impl LinuxStorage {
         let filesystem_magic = fstatfs(&root)?.f_type as u64;
         let mount_id = statx(&root, ".", AtFlags::empty(), StatxFlags::MNT_ID)
             .ok()
-            .filter(|stat| stat.stx_mask.contains(StatxFlags::MNT_ID))
+            .filter(|stat| stat.stx_mask & StatxFlags::MNT_ID.bits() != 0)
             .map(|stat| stat.stx_mnt_id)
             .or(mounts::mount_id_for_path(&mountinfo, path)?);
         let namespace = std::fs::metadata("/proc/self/ns/mnt").ok();
