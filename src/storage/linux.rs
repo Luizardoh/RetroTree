@@ -4,8 +4,8 @@ use super::{
 };
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, open, openat, openat2, statat,
-    unlinkat,
+    AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, StatxFlags, fstat, fstatfs, open, openat,
+    openat2, statat, statx, unlinkat,
 };
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -30,6 +30,7 @@ pub(super) struct LinuxStorage {
     path: PathBuf,
     device: u64,
     mounts: Arc<HashSet<PathBuf>>,
+    identity_context: super::IdentityContext,
 }
 
 impl LinuxStorage {
@@ -40,14 +41,55 @@ impl LinuxStorage {
                 "system root forbidden",
             ));
         }
-        let mounts = mounts::mount_paths(&std::fs::read("/proc/self/mountinfo")?)?;
+        let mountinfo = std::fs::read("/proc/self/mountinfo")?;
+        let mounts = mounts::mount_paths(&mountinfo)?;
         let root = open(path, DIRECTORY, Mode::empty())?;
         let device = fstat(&root)?.st_dev;
+        let filesystem_magic = fstatfs(&root)?.f_type as u64;
+        let mount_id = statx(&root, ".", AtFlags::empty(), StatxFlags::MNT_ID)
+            .ok()
+            .filter(|stat| stat.stx_mask.contains(StatxFlags::MNT_ID))
+            .map(|stat| stat.stx_mnt_id)
+            .or(mounts::mount_id_for_path(&mountinfo, path)?);
+        let namespace = std::fs::metadata("/proc/self/ns/mnt").ok();
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let mount_session =
+            mount_id
+                .zip(namespace)
+                .zip(boot_id)
+                .map(|((mount_id, namespace), boot_id)| {
+                    use std::os::unix::fs::MetadataExt;
+                    super::MountSessionToken {
+                        process_epoch: process_epoch(),
+                        boot_id,
+                        mount_namespace_device: namespace.dev(),
+                        mount_namespace_inode: namespace.ino(),
+                        mount_id,
+                        device,
+                    }
+                });
+        // exFAT and FAT/VFAT expose directory identities that are not treated
+        // as stable across mount sessions. Other Linux filesystems are only
+        // trusted within the current mount session, never across a cache load.
+        let reliability = if matches!(filesystem_magic, 0x2011_bab0 | 0x0000_4d44) {
+            super::IdentityReliability::VolatileAcrossMounts
+        } else if mount_session.is_some() {
+            super::IdentityReliability::MountSession
+        } else {
+            super::IdentityReliability::Unknown
+        };
         Ok(Self {
             root,
             path: path.to_owned(),
             device,
             mounts: Arc::new(mounts),
+            identity_context: super::IdentityContext {
+                reliability,
+                mount_session,
+            },
         })
     }
 
@@ -215,6 +257,10 @@ impl LinuxStorage {
 }
 
 impl StorageAdapter for LinuxStorage {
+    fn identity_context(&self) -> super::IdentityContext {
+        self.identity_context.clone()
+    }
+
     fn delete(
         &self,
         target: &DeleteTarget,
@@ -272,6 +318,17 @@ impl StorageAdapter for LinuxStorage {
             (u128::from(metadata.mtime() as u64) << 64) | u128::from(metadata.mtime_nsec() as u64),
         ))
     }
+}
+
+fn process_epoch() -> u128 {
+    static EPOCH: OnceLock<u128> = OnceLock::new();
+    *EPOCH.get_or_init(|| {
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        (time << 32) ^ u128::from(std::process::id())
+    })
 }
 
 fn modified_ns(stat: &rustix::fs::Stat) -> u64 {

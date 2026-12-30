@@ -156,6 +156,7 @@ pub(crate) fn load_segment(
     scope: &Scope,
     path: &Path,
     expected: IdentityStamp,
+    allow_historical_volatile_identity: bool,
     cancel: &AtomicBool,
 ) -> io::Result<Option<Index>> {
     let directory = cache_directory(base);
@@ -264,16 +265,24 @@ pub(crate) fn load_segment(
         trace(path, "incomplete_segment_frame");
         return Ok(None);
     };
+    let identity_matches = stored.identity == expected.identity
+        || (allow_historical_volatile_identity
+            && stored
+                .identity
+                .zip(expected.identity)
+                .is_some_and(|(stored, current)| stored.volume == current.volume));
     if frame_bytes + 12 != metadata.len()
         || stored_scope != *scope
         || stored_path != path
-        || stored.identity != expected.identity
+        || !identity_matches
         || stored.modified_ns != expected.modified_ns
         || stored.generation != expected.generation
     {
         trace(path, "segment_identity_or_generation_mismatch");
         return Ok(None);
     }
+    let mut index = index;
+    index.replace_root_identity(expected.identity);
     trace(path, "segment_loaded");
     Ok(Some(index))
 }

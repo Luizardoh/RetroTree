@@ -5,7 +5,10 @@ mod ports;
 pub use crate::filesystem::index::Changes;
 pub use identity::Scope;
 
-use crate::filesystem::index::{DirectorySummary, Index};
+use crate::filesystem::index::{
+    DirectorySummary, IDENTITY_EPOCH_CURRENT, IDENTITY_EPOCH_HISTORICAL, IDENTITY_EPOCH_REBOUND,
+    Index,
+};
 use crate::filesystem::scanner::{self, ScanLimits, ScanProgress, ScanStatus};
 use crate::storage::{self, DirectoryReader, Entry, StorageAdapter};
 use std::collections::HashMap;
@@ -21,6 +24,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const MAX_DISK: u64 = 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 10_000;
 static SMART_TRACE_ENABLED: OnceLock<bool> = OnceLock::new();
+static PERFORMANCE_TRACE_ENABLED: OnceLock<bool> = OnceLock::new();
+static SMART_LEVEL_TRACE_ENABLED: OnceLock<bool> = OnceLock::new();
+static INTEGRITY_TRACE_ENABLED: OnceLock<bool> = OnceLock::new();
 
 fn now() -> u64 {
     SystemTime::now()
@@ -91,6 +97,36 @@ fn put_delta(data: &mut Vec<u8>, index: &Index, path: &Path, entries: &[Entry]) 
     Ok(())
 }
 
+fn historical_identity_only_names(
+    index: &Index,
+    parent: &Path,
+    entries: &[Entry],
+    context: &storage::IdentityContext,
+) -> std::collections::HashSet<std::ffi::OsString> {
+    if context.reliability != storage::IdentityReliability::VolatileAcrossMounts
+        || context.mount_session.is_none()
+    {
+        return std::collections::HashSet::new();
+    }
+    entries
+        .iter()
+        .filter(|entry| entry.kind == storage::EntryKind::Directory)
+        .filter_map(|entry| {
+            let old_id = index.find(&parent.join(&entry.name))?;
+            let old = &index.nodes()[old_id as usize];
+            let same_volume = old
+                .identity
+                .zip(entry.identity)
+                .is_some_and(|(previous, current)| previous.volume == current.volume);
+            (index.identity_epoch(old_id) == IDENTITY_EPOCH_HISTORICAL
+                && old.modified_ns == entry.modified_ns
+                && old.identity != entry.identity
+                && same_volume)
+                .then(|| entry.name.clone())
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Smart,
@@ -121,6 +157,8 @@ pub struct Session {
     pub issues: Vec<(PathBuf, String)>,
     pub recovered_tail: bool,
     pub deep_ports: bool,
+    identity_context: storage::IdentityContext,
+    identity_epoch: u32,
     pub regenerated_legacy_cache: bool,
     base_bytes: u64,
     journal_bytes: u64,
@@ -235,6 +273,11 @@ impl Session {
         progress: &Mutex<ScanProgress>,
         publish: &mut dyn FnMut(Arc<Index>, PathBuf, SmartCheckReason),
     ) -> io::Result<SmartRefreshStats> {
+        let refresh_started = Instant::now();
+        let mut enumeration_us = 0u128;
+        let mut reconciliation_us = 0u128;
+        let mut snapshot_publish_us = 0u128;
+        let mut snapshots_published = 0u64;
         let mut stats = SmartRefreshStats::default();
         smart_trace_event(
             "refresh_started",
@@ -283,8 +326,10 @@ impl Session {
             }
             if recursive_new {
                 let aggregate_before = aggregate_trace_states(&self.index, &path);
-                let before = self.written_bytes;
+                let update_started = Instant::now();
                 self.update(&path, true, cancel, progress)?;
+                reconciliation_us =
+                    reconciliation_us.saturating_add(update_started.elapsed().as_micros());
                 let aggregate_after = aggregate_trace_states(&self.index, &path);
                 trace_aggregate_transition(&path, &aggregate_before, &aggregate_after);
                 trace_aggregate_states("snapshot_ready", &path, &aggregate_after);
@@ -296,20 +341,22 @@ impl Session {
                         SmartCheckReason::NewDirectory.label()
                     ),
                 );
+                let publish_started = Instant::now();
                 publish(
                     Arc::clone(&self.index),
                     path.clone(),
                     SmartCheckReason::NewDirectory,
                 );
+                snapshot_publish_us =
+                    snapshot_publish_us.saturating_add(publish_started.elapsed().as_micros());
+                snapshots_published = snapshots_published.saturating_add(1);
                 stats.entries_checked = stats.entries_checked.saturating_add(self.consulted);
                 let scanned = progress.lock().unwrap_or_else(|e| e.into_inner());
                 stats.directories_checked = stats
                     .directories_checked
                     .saturating_add(scanned.directories);
                 drop(scanned);
-                stats.written_bytes = stats
-                    .written_bytes
-                    .saturating_add(self.written_bytes.saturating_sub(before));
+                stats.written_bytes = stats.written_bytes.saturating_add(self.written_bytes);
                 stats.directories_changed += 1;
                 self.publish_smart_progress(
                     progress,
@@ -336,9 +383,24 @@ impl Session {
                 .find(&path)
                 .is_some_and(|id| !self.index.nodes()[id as usize].complete);
             let adapter = storage::open_root(&self.scope.logical_root)?;
+            let observed_context = adapter.identity_context();
+            if observed_context != self.identity_context {
+                smart_trace_event(
+                    "identity_context_changed",
+                    format_args!(
+                        "path={} old={:?} new={:?} historical_reassignment_disabled=true",
+                        path.display(),
+                        self.identity_context,
+                        observed_context
+                    ),
+                );
+                Arc::make_mut(&mut self.index).clear_identity_epochs();
+                self.identity_context = observed_context;
+            }
             let stamp = adapter
                 .directory_stamp(&path)?
                 .ok_or_else(|| io::Error::other("sin marca segura del directorio"))?;
+            let enumerate_started = Instant::now();
             let mut reader = adapter.open_directory(&path)?;
             let mut current = Vec::new();
             while let Some(entry) = reader.next_entry()? {
@@ -347,6 +409,7 @@ impl Session {
                 }
                 current.push(normalized(entry));
             }
+            enumeration_us = enumeration_us.saturating_add(enumerate_started.elapsed().as_micros());
             if adapter.directory_stamp(&path)? != Some(stamp) {
                 return Err(io::Error::other("el directorio cambió durante la lectura"));
             }
@@ -358,6 +421,8 @@ impl Session {
             current.sort_by(|a, b| a.name.cmp(&b.name));
             old.sort_by(|a, b| a.name.cmp(&b.name));
             if current == old {
+                Arc::make_mut(&mut self.index)
+                    .mark_child_directory_identities_current(&path, self.identity_epoch);
                 if was_incomplete {
                     let untraversable = contains_stable_untraversable_entry(&current);
                     let own_incomplete = self
@@ -370,11 +435,12 @@ impl Session {
                         // complete, so retain its incomplete state and visit only
                         // independently recoverable child directories.
                     } else if own_incomplete {
-                        let before = self.written_bytes;
+                        let update_started = Instant::now();
                         self.update(&path, false, cancel, progress)?;
-                        stats.written_bytes = stats
-                            .written_bytes
-                            .saturating_add(self.written_bytes.saturating_sub(before));
+                        reconciliation_us =
+                            reconciliation_us.saturating_add(update_started.elapsed().as_micros());
+                        stats.written_bytes =
+                            stats.written_bytes.saturating_add(self.written_bytes);
                         stats.directories_changed = stats.directories_changed.saturating_add(1);
                     }
                     let reason = if untraversable {
@@ -382,7 +448,11 @@ impl Session {
                     } else {
                         SmartCheckReason::IncompleteRecovery
                     };
+                    let publish_started = Instant::now();
                     publish(Arc::clone(&self.index), path.clone(), reason);
+                    snapshot_publish_us =
+                        snapshot_publish_us.saturating_add(publish_started.elapsed().as_micros());
+                    snapshots_published = snapshots_published.saturating_add(1);
                     let state = aggregate_trace_states(&self.index, &path);
                     trace_aggregate_states("snapshot_ready", &path, &state);
                     smart_trace_event(
@@ -454,6 +524,7 @@ impl Session {
                 String::new()
             };
             let mut changed_dirs = Vec::new();
+            let mut identity_only_dirs = std::collections::HashSet::new();
             let mut new_dirs = Vec::new();
             for entry in &current {
                 if entry.kind != storage::EntryKind::Directory {
@@ -465,7 +536,37 @@ impl Session {
                             && (previous.identity != entry.identity
                                 || previous.modified_ns != entry.modified_ns) =>
                     {
-                        changed_dirs.push(path.join(&entry.name));
+                        let child = path.join(&entry.name);
+                        let old_id = self.index.find(&child);
+                        let identity_only_safe = previous.identity != entry.identity
+                            && previous.modified_ns == entry.modified_ns
+                            && previous
+                                .identity
+                                .zip(entry.identity)
+                                .is_some_and(|(old, new)| old.volume == new.volume)
+                            && self.identity_context.reliability
+                                == storage::IdentityReliability::VolatileAcrossMounts
+                            && self.identity_context.mount_session.is_some()
+                            && old_id.is_some_and(|id| {
+                                self.index.identity_epoch(id) == IDENTITY_EPOCH_HISTORICAL
+                                    && self.index.nodes()[id as usize].kind
+                                        == storage::EntryKind::Directory
+                            });
+                        if identity_only_safe {
+                            identity_only_dirs.insert(entry.name.clone());
+                            smart_trace_event(
+                                "historical_directory_identity_reassigned",
+                                format_args!(
+                                    "path={} previous={:?} current={:?} modified_ns={:?} policy=volatile_across_mounts aggregate_preserved=true",
+                                    child.display(),
+                                    previous.identity,
+                                    entry.identity,
+                                    entry.modified_ns
+                                ),
+                            );
+                        } else {
+                            changed_dirs.push(child);
+                        }
                     }
                     None => new_dirs.push(path.join(&entry.name)),
                     Some(previous) if previous.kind != storage::EntryKind::Directory => {
@@ -483,15 +584,21 @@ impl Session {
                     metadata_fields
                 ),
             );
-            let before = self.written_bytes;
-            self.update(&path, false, cancel, progress)?;
+            let update_started = Instant::now();
+            self.update_shallow_with_identity_policy(&path, &identity_only_dirs, cancel, progress)?;
+            reconciliation_us =
+                reconciliation_us.saturating_add(update_started.elapsed().as_micros());
             let aggregate_after = aggregate_trace_states(&self.index, &path);
             trace_aggregate_transition(&path, &aggregate_before, &aggregate_after);
+            let publish_started = Instant::now();
             publish(
                 Arc::clone(&self.index),
                 path.clone(),
                 SmartCheckReason::ObservableChange,
             );
+            snapshot_publish_us =
+                snapshot_publish_us.saturating_add(publish_started.elapsed().as_micros());
+            snapshots_published = snapshots_published.saturating_add(1);
             trace_aggregate_states("snapshot_ready", &path, &aggregate_after);
             smart_trace_event(
                 "snapshot_published",
@@ -501,9 +608,7 @@ impl Session {
                     SmartCheckReason::ObservableChange.label()
                 ),
             );
-            stats.written_bytes = stats
-                .written_bytes
-                .saturating_add(self.written_bytes.saturating_sub(before));
+            stats.written_bytes = stats.written_bytes.saturating_add(self.written_bytes);
             stats.directories_changed = stats.directories_changed.saturating_add(1);
             self.publish_smart_progress(
                 progress,
@@ -579,6 +684,20 @@ impl Session {
                 final_aggregates.len()
             ),
         );
+        performance_trace_event(
+            "smart_refresh_summary",
+            format_args!(
+                "result=complete total_us={} enumeration_us={enumeration_us} reconcile_update_us={reconciliation_us} snapshot_publish_us={snapshot_publish_us} directories={} entries={} changed_directories={} snapshots={} journal_bytes_written={} cache_load_ms={} journal_replay_ms={}",
+                refresh_started.elapsed().as_micros(),
+                stats.directories_checked,
+                stats.entries_checked,
+                stats.directories_changed,
+                snapshots_published,
+                stats.written_bytes,
+                self.load_ms,
+                self.journal_replay_ms
+            ),
+        );
         Ok(stats)
     }
 
@@ -603,6 +722,7 @@ impl Session {
             return Err(io::Error::other("sesión sin caché válida"));
         }
         let start = Instant::now();
+        let previous_bytes = self.disk_bytes;
         let data = header(
             &self.scope,
             &self.index,
@@ -637,6 +757,13 @@ impl Session {
         self.records = 0;
         self.recovered_tail = false;
         self.last_compaction = Some(now());
+        performance_trace_event(
+            "cache_compaction_summary",
+            format_args!(
+                "result=complete duration_us={} previous_bytes={previous_bytes} current_bytes={bytes} consolidated_records={diagnostics_records}",
+                start.elapsed().as_micros()
+            ),
+        );
         trace_completion_scope("cache_compacted_base", &self.index, Path::new(""), 0);
         smart_trace_event(
             "cache_consolidated",
@@ -694,7 +821,28 @@ impl Session {
             .index
             .find(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "instalación Ports ausente"))?;
+        let observed_context = storage::open_root(&self.scope.logical_root)?.identity_context();
+        if observed_context != self.identity_context {
+            smart_trace_event(
+                "identity_context_changed",
+                format_args!(
+                    "path={} old={:?} new={:?} historical_segment_reuse_disabled=true",
+                    path.display(),
+                    self.identity_context,
+                    observed_context
+                ),
+            );
+            Arc::make_mut(&mut self.index).clear_identity_epochs();
+            self.identity_context = observed_context;
+        }
         let node = &self.index.nodes()[root as usize];
+        let allow_historical_volatile_identity = self.identity_context.reliability
+            == storage::IdentityReliability::VolatileAcrossMounts
+            && self.identity_context.mount_session.is_some()
+            && matches!(
+                self.index.identity_epoch(root),
+                IDENTITY_EPOCH_HISTORICAL | IDENTITY_EPOCH_REBOUND
+            );
         let expected = ports::IdentityStamp {
             identity: node.identity,
             modified_ns: node.modified_ns,
@@ -708,7 +856,14 @@ impl Session {
         // change does not necessarily update the installation directory stamp,
         // so the secondary cache alone cannot prove freshness here.
         let mut detailed = if self.deep_ports && !verify_surface {
-            let loaded = ports::load_segment(cache_directory, &self.scope, path, expected, cancel)?;
+            let loaded = ports::load_segment(
+                cache_directory,
+                &self.scope,
+                path,
+                expected,
+                allow_historical_volatile_identity,
+                cancel,
+            )?;
             smart_trace_event(
                 "ports_segment_recovery",
                 format_args!(
@@ -837,6 +992,8 @@ impl Session {
             at,
             codec::MAX_NODES,
         )?;
+        Arc::make_mut(&mut self.index)
+            .mark_branch_directory_identities_current(path, self.identity_epoch);
         let aggregate_after = aggregate_trace_states(&self.index, path);
         trace_aggregate_transition(path, &aggregate_before, &aggregate_after);
         self.changes = changes;
@@ -962,7 +1119,23 @@ impl Session {
 }
 
 pub fn smart_trace_enabled() -> bool {
-    *SMART_TRACE_ENABLED.get_or_init(|| std::env::var_os("RETROTREE_SMART_TRACE").is_some())
+    *SMART_TRACE_ENABLED.get_or_init(|| {
+        std::env::var_os("RETROTREE_SMART_TRACE").is_some()
+            || *SMART_LEVEL_TRACE_ENABLED
+                .get_or_init(|| std::env::var_os("RETROTREE_TRACE_SMART").is_some())
+    })
+}
+
+pub fn integrity_trace_enabled() -> bool {
+    *INTEGRITY_TRACE_ENABLED.get_or_init(|| {
+        std::env::var_os("RETROTREE_SMART_TRACE").is_some()
+            || std::env::var_os("RETROTREE_TRACE_INTEGRITY").is_some()
+    })
+}
+
+pub fn performance_trace_enabled() -> bool {
+    *PERFORMANCE_TRACE_ENABLED
+        .get_or_init(|| std::env::var_os("RETROTREE_TRACE_PERFORMANCE").is_some())
 }
 
 /// Emit an opt-in Smart/cache diagnostic. The environment is checked once so
@@ -970,6 +1143,12 @@ pub fn smart_trace_enabled() -> bool {
 pub fn smart_trace_event(stage: &str, detail: impl std::fmt::Display) {
     if smart_trace_enabled() {
         eprintln!("RETROTREE_SMART_TRACE stage={stage} {detail}");
+    }
+}
+
+pub fn performance_trace_event(stage: &str, detail: impl std::fmt::Display) {
+    if performance_trace_enabled() {
+        eprintln!("RETROTREE_TRACE_PERFORMANCE stage={stage} {detail}");
     }
 }
 
@@ -1025,7 +1204,7 @@ pub fn smart_trace_ports_siblings(stage: &str, installation: &Path, index: &Inde
 }
 
 fn trace_completion_scope(stage: &str, index: &Index, path: &Path, revision: usize) {
-    if !smart_trace_enabled() {
+    if !integrity_trace_enabled() {
         return;
     }
     let Some(root) = index.find(path) else {
@@ -1100,7 +1279,7 @@ fn aggregate_trace_states(
     index: &Index,
     changed_path: &Path,
 ) -> Vec<(PathBuf, SmartAggregateTraceState)> {
-    if !smart_trace_enabled() {
+    if !integrity_trace_enabled() {
         return Vec::new();
     }
     index
@@ -1390,6 +1569,9 @@ pub fn open_with_options(
             return scan_without_cache(root, error, cancel, progress);
         }
     };
+    let identity_context = storage::open_root(root)
+        .map(|adapter| adapter.identity_context())
+        .unwrap_or_else(|_| storage::IdentityContext::unknown());
     crate::startup_trace::event(
         "cache_root_identity_complete",
         format_args!("duration_us={}", stage_started.elapsed().as_micros()),
@@ -1521,6 +1703,7 @@ pub fn open_with_options(
         }
         let at = now();
         let mut index = result.index;
+        index.mark_all_directory_identities_current(IDENTITY_EPOCH_CURRENT);
         if result.status == ScanStatus::Complete {
             let installations = ports::installation_paths(&index);
             for installation in &installations {
@@ -1617,6 +1800,8 @@ pub fn open_with_options(
             issues,
             recovered_tail: false,
             deep_ports,
+            identity_context: identity_context.clone(),
+            identity_epoch: IDENTITY_EPOCH_CURRENT,
             regenerated_legacy_cache: regenerated_legacy,
             path,
             _lock: Some(lock),
@@ -1759,8 +1944,21 @@ pub fn open_with_options(
                         for _ in 0..n {
                             entries.push(codec::get_entry(d)?);
                         }
+                        let historical_identity_only = historical_identity_only_names(
+                            &index,
+                            &branch,
+                            &entries,
+                            &identity_context,
+                        );
                         index
-                            .refresh_listing(&branch, &entries, at, codec::MAX_NODES)
+                            .refresh_listing_preserving_identity_only_changes(
+                                &branch,
+                                &entries,
+                                at,
+                                codec::MAX_NODES,
+                                &historical_identity_only,
+                                IDENTITY_EPOCH_CURRENT,
+                            )
                             .map_err(|_| invalid())?;
                     }
                     2 => {
@@ -1791,8 +1989,21 @@ pub fn open_with_options(
                             updates.push(codec::get_entry(d)?);
                         }
                         if removed + added <= 32 {
+                            let historical_identity_only = historical_identity_only_names(
+                                &index,
+                                &branch,
+                                &updates,
+                                &identity_context,
+                            );
                             index
-                                .apply_small_delta(&branch, &names, &updates, at)
+                                .apply_small_delta_preserving_identity_only_changes(
+                                    &branch,
+                                    &names,
+                                    &updates,
+                                    at,
+                                    &historical_identity_only,
+                                    IDENTITY_EPOCH_CURRENT,
+                                )
                                 .map_err(|_| invalid())?;
                         } else {
                             let mut entries: HashMap<_, _> = index
@@ -1813,12 +2024,21 @@ pub fn open_with_options(
                                 }
                                 entries.insert(entry.name.clone(), entry);
                             }
+                            let entries: Vec<_> = entries.into_values().collect();
+                            let historical_identity_only = historical_identity_only_names(
+                                &index,
+                                &branch,
+                                &entries,
+                                &identity_context,
+                            );
                             index
-                                .refresh_listing(
+                                .refresh_listing_preserving_identity_only_changes(
                                     &branch,
-                                    &entries.into_values().collect::<Vec<_>>(),
+                                    &entries,
                                     at,
                                     codec::MAX_NODES,
+                                    &historical_identity_only,
+                                    IDENTITY_EPOCH_CURRENT,
                                 )
                                 .map_err(|_| invalid())?;
                         }
@@ -1916,6 +2136,8 @@ pub fn open_with_options(
         issues,
         recovered_tail: recovered,
         deep_ports,
+        identity_context,
+        identity_epoch: IDENTITY_EPOCH_CURRENT,
         regenerated_legacy_cache: false,
         base_bytes: base_storage_bytes,
         journal_bytes: disk_bytes.saturating_sub(base_storage_bytes),
@@ -1956,6 +2178,7 @@ fn scan_without_cache(
     let scan_ms = start.elapsed().as_millis();
     let full = (result.status == ScanStatus::Complete).then(now);
     let mut index = result.index;
+    index.mark_all_directory_identities_current(IDENTITY_EPOCH_CURRENT);
     if let Some(at) = full {
         index.mark_verified(at);
     }
@@ -1993,6 +2216,8 @@ fn scan_without_cache(
         issues,
         recovered_tail: false,
         deep_ports: false,
+        identity_context: adapter.identity_context(),
+        identity_epoch: IDENTITY_EPOCH_CURRENT,
         regenerated_legacy_cache: false,
         base_bytes: 0,
         journal_bytes: 0,
@@ -2048,11 +2273,49 @@ impl Session {
         });
         let result = if let Some(installation) = installation {
             let parent = installation.parent().unwrap_or_else(|| Path::new(""));
-            self.update_inner(parent, false, cancel, progress)
-                .and_then(|()| self.update_inner(&installation, true, cancel, progress))
+            self.update_inner(
+                parent,
+                false,
+                cancel,
+                progress,
+                &std::collections::HashSet::new(),
+            )
+            .and_then(|()| {
+                self.update_inner(
+                    &installation,
+                    true,
+                    cancel,
+                    progress,
+                    &std::collections::HashSet::new(),
+                )
+            })
         } else {
-            self.update_inner(path, recursive, cancel, progress)
+            self.update_inner(
+                path,
+                recursive,
+                cancel,
+                progress,
+                &std::collections::HashSet::new(),
+            )
         };
+        if result.is_err() {
+            self.poisoned = true;
+            Arc::make_mut(&mut self.index).invalidate(Path::new(""));
+        }
+        result
+    }
+
+    fn update_shallow_with_identity_policy(
+        &mut self,
+        path: &Path,
+        historical_identity_only: &std::collections::HashSet<std::ffi::OsString>,
+        cancel: &AtomicBool,
+        progress: &Mutex<ScanProgress>,
+    ) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other("sesión inválida; volver a cargar"));
+        }
+        let result = self.update_inner(path, false, cancel, progress, historical_identity_only);
         if result.is_err() {
             self.poisoned = true;
             Arc::make_mut(&mut self.index).invalidate(Path::new(""));
@@ -2066,8 +2329,13 @@ impl Session {
         recursive: bool,
         cancel: &AtomicBool,
         progress: &Mutex<ScanProgress>,
+        historical_identity_only: &std::collections::HashSet<std::ffi::OsString>,
     ) -> io::Result<()> {
         let start = Instant::now();
+        let mut enumeration_us = 0u128;
+        let mut index_update_us = 0u128;
+        let mut serialization_us = 0u128;
+        let mut write_us = 0u128;
         storage::validate_relative(path)?;
         if self.records >= MAX_RECORDS {
             return Err(io::Error::other("límite de diario; reconstruir con F"));
@@ -2098,6 +2366,7 @@ impl Session {
                 adapter,
                 prefix: path.to_owned(),
             };
+            let scan_started = Instant::now();
             let result = scanner::scan(
                 &sub,
                 path.file_name().unwrap_or_default().to_owned(),
@@ -2105,6 +2374,7 @@ impl Session {
                 cancel,
                 progress,
             )?;
+            enumeration_us = enumeration_us.saturating_add(scan_started.elapsed().as_micros());
             if result.status != ScanStatus::Complete {
                 return Err(io::Error::other(
                     "rama incompleta o cancelada; se conserva la caché",
@@ -2115,6 +2385,7 @@ impl Session {
             }
             (Vec::new(), Some(result.index), result.progress.entries)
         } else {
+            let listing_started = Instant::now();
             let mut reader = adapter.open_directory(path)?;
             let mut entries: Vec<Entry> = Vec::new();
             let mut listing_progress = ScanProgress {
@@ -2144,7 +2415,11 @@ impl Session {
             if adapter.directory_stamp(path)? != Some(stamp) {
                 return Err(io::Error::other("el directorio cambió durante la lectura"));
             }
+            enumeration_us = enumeration_us.saturating_add(listing_started.elapsed().as_micros());
+            let encode_started = Instant::now();
             put_delta(&mut data, &self.index, path, &entries)?;
+            serialization_us =
+                serialization_us.saturating_add(encode_started.elapsed().as_micros());
             let n = entries.len() as u64;
             (entries, None, n)
         };
@@ -2185,7 +2460,10 @@ impl Session {
             branch.aggregate_directory(Path::new(""), generation)?;
         }
         if let Some(branch) = &tree {
+            let encode_started = Instant::now();
             codec::put_tree(&mut data, branch, 0, cancel)?;
+            serialization_us =
+                serialization_us.saturating_add(encode_started.elapsed().as_micros());
         }
         if cancel.load(Ordering::Acquire) {
             return Err(cancelled());
@@ -2196,11 +2474,24 @@ impl Session {
         // Validate on the live index before appending. Any write failure invalidates
         // the session, which the caller must discard.
         let aggregate_before = aggregate_trace_states(&self.index, path);
+        let apply_started = Instant::now();
         let mut changes = if let Some(tree) = tree {
             Arc::make_mut(&mut self.index).replace_branch(path, &tree, at, codec::MAX_NODES)?
         } else {
-            Arc::make_mut(&mut self.index).refresh_listing(path, &entries, at, codec::MAX_NODES)?
+            Arc::make_mut(&mut self.index).refresh_listing_preserving_identity_only_changes(
+                path,
+                &entries,
+                at,
+                codec::MAX_NODES,
+                historical_identity_only,
+                self.identity_epoch,
+            )?
         };
+        index_update_us = index_update_us.saturating_add(apply_started.elapsed().as_micros());
+        if recursive {
+            Arc::make_mut(&mut self.index)
+                .mark_branch_directory_identities_current(path, self.identity_epoch);
+        }
         let aggregate_after = aggregate_trace_states(&self.index, path);
         trace_aggregate_transition(path, &aggregate_before, &aggregate_after);
         if let Some(id) = self.index.find(path)
@@ -2221,6 +2512,7 @@ impl Session {
                 || changes.modified != 0
                 || !was_complete)
         {
+            let write_started = Instant::now();
             let mut file = OpenOptions::new().write(true).open(&self.path)?;
             file.set_len(self.end)?;
             use std::io::SeekFrom;
@@ -2233,6 +2525,7 @@ impl Session {
             self.written_bytes = bytes;
             self.records += 1;
             self.recovered_tail = false;
+            write_us = write_us.saturating_add(write_started.elapsed().as_micros());
             trace_aggregate_states("aggregate_journal_persisted", path, &aggregate_after);
             trace_completion_scope("index_update_journal", &self.index, path, self.records);
             smart_trace_event(
@@ -2278,6 +2571,18 @@ impl Session {
             }
         }
         self.update_ms = start.elapsed().as_millis();
+        performance_trace_event(
+            "index_update_summary",
+            format_args!(
+                "path={} recursive={recursive} total_us={} enumeration_us={enumeration_us} index_apply_and_aggregate_us={index_update_us} serialization_us={serialization_us} write_sync_us={write_us} entries={consulted} added={} removed={} modified={} bytes_written={}",
+                path.display(),
+                start.elapsed().as_micros(),
+                changes.added,
+                changes.removed,
+                changes.modified,
+                self.written_bytes
+            ),
+        );
         Ok(())
     }
 }
@@ -2285,6 +2590,82 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_identity_policy_requires_volatile_context_and_matching_other_metadata() {
+        let mut index = Index::new("root".into());
+        let old = Entry {
+            name: "ports".into(),
+            kind: storage::EntryKind::Directory,
+            logical: None,
+            allocated: None,
+            identity: Some(storage::FileIdentity {
+                volume: 3,
+                file: 10,
+            }),
+            links: None,
+            modified_ns: Some(100),
+        };
+        index.refresh_listing(Path::new(""), &[old], 1, 20).unwrap();
+        let current = Entry {
+            identity: Some(storage::FileIdentity {
+                volume: 3,
+                file: 27,
+            }),
+            ..index.observed_entry(Path::new("ports")).unwrap()
+        };
+        let volatile = storage::IdentityContext {
+            reliability: storage::IdentityReliability::VolatileAcrossMounts,
+            mount_session: Some(storage::MountSessionToken {
+                process_epoch: 1,
+                boot_id: "test".into(),
+                mount_namespace_device: 1,
+                mount_namespace_inode: 2,
+                mount_id: 3,
+                device: 3,
+            }),
+        };
+        let approved = historical_identity_only_names(
+            &index,
+            Path::new(""),
+            std::slice::from_ref(&current),
+            &volatile,
+        );
+        assert_eq!(approved, [std::ffi::OsString::from("ports")].into());
+
+        let persistent = storage::IdentityContext {
+            reliability: storage::IdentityReliability::Persistent,
+            ..volatile.clone()
+        };
+        assert!(
+            historical_identity_only_names(
+                &index,
+                Path::new(""),
+                std::slice::from_ref(&current),
+                &persistent,
+            )
+            .is_empty()
+        );
+        let different_volume = Entry {
+            identity: Some(storage::FileIdentity {
+                volume: 4,
+                file: 27,
+            }),
+            ..current.clone()
+        };
+        assert!(
+            historical_identity_only_names(&index, Path::new(""), &[different_volume], &volatile,)
+                .is_empty()
+        );
+        let changed_metadata = Entry {
+            modified_ns: Some(101),
+            ..current
+        };
+        assert!(
+            historical_identity_only_names(&index, Path::new(""), &[changed_metadata], &volatile,)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn smart_trace_metadata_fields_identify_the_observable_change() {
@@ -3405,6 +3786,37 @@ mod tests {
         assert_eq!(stats.entries_checked, 1);
         assert_eq!(stats.written_bytes, 0);
         assert_eq!(old_size, new_size);
+        drop(session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_refresh_write_totals_include_each_later_journal_write() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "retrotree-smart-write-total-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = dir.join("root");
+        let cache_path = dir.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Mutex::new(ScanProgress::default());
+        let mut session = open(&root, &cache_path, false, &cancel, &progress).unwrap();
+
+        fs::create_dir_all(root.join("first")).unwrap();
+        fs::write(root.join("first/one.rom"), b"one").unwrap();
+        let first = session.smart_refresh(&cancel, &progress).unwrap();
+        assert!(first.written_bytes > 0);
+
+        fs::create_dir_all(root.join("second")).unwrap();
+        fs::write(root.join("second/two.rom"), b"two").unwrap();
+        let second = session.smart_refresh(&cancel, &progress).unwrap();
+        assert!(second.written_bytes > 0);
+
         drop(session);
         let _ = fs::remove_dir_all(dir);
     }

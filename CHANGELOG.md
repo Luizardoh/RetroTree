@@ -12,6 +12,22 @@ Alpha builds are experimental and do not constitute the first official public Be
 - Derive release analyzer expectations from the selected tag and experimental expectations from Cargo, then verify Cargo, executable, and distribution versions without coupling the Manager version to the analyzer.
 - Validate the actual nested offline Manager package receipt and both online/offline archive layouts, including the embedded analyzer package checksum.
 
+## [0.1.0-alpha.6.5.5] - Experimental candidate, physical validation pending
+
+### Fixed
+- Classify Linux entry identities by filesystem and current mount context. For an explicitly volatile filesystem such as exFAT, a historical directory identity change with the same volume and compatible modification time updates the observed identity without discarding its valid aggregate or completion state.
+- Apply the same narrowly scoped policy when replaying listing journal records and validating a historical Ports segment. The policy is runtime-only and preserves RTCACHE4/v2 and RTC/1.
+- Keep real metadata, type, volume, listing, access, cancellation, and current-session identity changes on the normal invalidation and reconciliation path.
+- Report Smart journal bytes from each completed update instead of subtracting a previous operation's byte count.
+- Keep historical or volatile identities outside destructive authorization. Delete targets still require the existing current filesystem revalidation.
+
+### Diagnostics
+- Add independent Performance, Smart, and Integrity trace switches. Performance reports operation timings, counts, snapshot publication, journal bytes, and compaction without a diagnostic whole-index walk. `RETROTREE_SMART_TRACE=1` continues to enable the legacy detailed Smart and Integrity output.
+- Report historical incomplete states as unknown-origin observations. No historical cause is inferred or persisted.
+
+### Validation status
+- Windows offline tests and static checks pass. Linux-specific compilation and XF40H validation remain pending. RT-018 and RT-019 are not considered physically resolved.
+
 ## [0.1.0-alpha.6.5.4] - Diagnostic candidate, not published
 
 ### Diagnostics

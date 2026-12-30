@@ -657,6 +657,16 @@ La hipótesis inicial apunta al mecanismo de recuperación de ramas incompletas 
 
 Esta incidencia es independiente de RT-015, que trata la ambigüedad del directorio objetivo del reescaneo contextual. La versión objetivo de RT-016 queda sin asignar hasta finalizar las pruebas diagnósticas.
 
+#### Evidencia adicional de Alpha 6.5.4
+
+El registro completo indica que la primera apertura aceptó la caché RTCACHE4/v2 de 76.314 nodos y comenzó Smart sin reconstrucción. Se registraron 862 reconciliaciones por cambio observable, 36 recuperaciones de ramas incompletas y 24 directorios nuevos. En 6.348 pares de identidad visibles el `st_dev` se mantuvo igual, mientras el valor de archivo cambió con 19 offsets distintos. 775 registros completos del log muestran cambios solo de identidad. La lista de metadatos está truncada tras 32 entradas en 84 registros, por lo que no se extrapola esa proporción a todos sus descendientes.
+
+La evidencia hace probable que identidades de entrada exFAT dependientes de la sesión provoquen falsos cambios observables, pero la ejecución incluyó reinicio y actualización en la misma sesión. No permite distinguirlos. La caché fue aceptada y no se reconstruyó en esta captura. El registro confirma trabajo Smart extenso, pero el costo medido también incluye la instrumentación activada de Alpha 6.5.4.
+
+#### Ensayos físicos que faltan
+
+Separar cierre/reapertura sin reinicio, reinicio sin actualizar y actualización sin reinicio. Capturar identidad y metadata antes de abrir RetroTree y comparar el resultado de Smart con la traza activada y desactivada. La propuesta y cifras completas están en `docs/ALPHA_654_AUDIT.md`.
+
 ### RT-017 — Ports-aware Smart scanning
 
 - **Componente** Analizador / Smart / Verificación de caché
@@ -745,6 +755,14 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Diagnóstico Alpha 6.5.4** — Se amplía la instrumentación para registrar tamaños/generaciones de agregados y la identidad de snapshots, el índice compuesto de Ports y su descarte. La causa del valor 0 B sigue abierta hasta revisar una traza física correlacionada con la interfaz.
 
+**Evidencia física Alpha 6.5.4** — En el registro completo no aparece ningún evento `aggregate_invalidated`; esta captura no confirma que se haya ejecutado la ruta que elimina una generación agregada y pone sus tamaños a cero. El patrón de identidades cambiantes sí está presente, pero no basta para atribuirle el 0 B observado. La incidencia permanece abierta.
+
+**Fixture diagnóstica ampliada** — Una prueba de índice que mantiene igual tipo y `modified_ns` y cambia solo la identidad de una instalación con agregado reproduce que la implementación actual la marca incompleta, retira su generación y pone logical/allocated en cero. Esto confirma un mecanismo de código capaz de producir un 0 B provisional. No establece que ese mecanismo haya ocurrido físicamente, ya que la traza XF40H no contiene `aggregate_invalidated`. Otra fixture confirma que un cambio real del tamaño de un archivo se aplica al nodo y a sus ancestros. `aggregate_generation=None` es normal en ramas detalladas y carpetas ordinarias, así que el valor por sí solo no prueba daño; su significado depende de si los descendientes fueron agregados intencionalmente.
+
+**Política pendiente** — No usar offsets de `st_ino`. La propuesta separa identidad fiable por capacidad probada, identidad temporal del montaje, identidad de caché de sesión anterior e identidad desconocida. Un token O(1) por raíz debe detectar cambio de sesión y remount, y la identidad histórica nunca autoriza borrado. Conservar un tamaño visible después de invalidarlo requeriría estado provisional explícito, etiqueta de obsolescencia y persistencia versionada. No se debe presentar provisional como exacto ni usarlo en preview destructivo. Sin cambio funcional todavía.
+
+**Implementación Alpha 6.5.5** — La ruta de identidad exclusiva ahora tiene un tratamiento limitado para entradas históricas en un filesystem clasificado como volátil. Deben coincidir el volumen y `modified_ns`, y la entrada debe seguir siendo un directorio. El ID observado se actualiza sin invalidar el agregado conocido. La misma regla se aplica al replay de cambios de listing y a segmentos de Ports que coincidan en ámbito, ruta, generación y sello. El contexto es transitorio y no cambia RTCACHE4/v2. Esto corrige una causa de código capaz de producir el estado 0 B cuando se demuestra que el cambio fue solo de identidad histórica. No demuestra que esa causa explique la captura física de Alpha 6.5.4, que no registró `aggregate_invalidated`. RT-018 sigue abierta hasta repetir E/F en XF40H.
+
 **Criterios de aceptación** — Comparar tamaños antes y después de entrar y salir de instalaciones, en Mapa y Lista, contra el índice y un fixture conocido. Verificar agregados de ancestros y repetir tras recargar la caché en XF40H.
 
 ### RT-019 — Pérdida inesperada de completitud tras explorar Ports
@@ -766,7 +784,13 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 **Diagnóstico Alpha 6.5.3** — La traza registra por ruta el motivo y duración de cada comprobación, el estado de completitud antes y después, las ramas encoladas y finalizadas, los snapshots publicados, la recuperación del journal y la compactación. Las recuperaciones masivas recurrentes siguen abiertas. Compactar la caché no es una corrección confirmada.
 
-**Diagnóstico Alpha 6.5.4** — `RETROTREE_SMART_TRACE=1` añade cada transición observada de completo a incompleto con ruta, razón y operación. También registra revisiones e identidades de snapshots al publicarse y aplicarse, el estado de ramas hermanas antes y después de componer y descartar la vista Ports, y estados de completitud tras journal, recuperación y consolidación. Así se podrá distinguir entre el índice persistente, la vista compuesta y el estado que la escena tomó para renderizar. Aún no hay traza física de Alpha 6.5.4, por lo que no se asigna una causa raíz.
+**Diagnóstico Alpha 6.5.4** — `RETROTREE_SMART_TRACE=1` añade cada transición observada de completo a incompleto con ruta, razón y operación. También registra revisiones e identidades de snapshots al publicarse y aplicarse, el estado de ramas hermanas antes y después de componer y descartar la vista Ports, y estados de completitud tras journal, recuperación y consolidación. Así se puede distinguir entre el índice persistente, la vista compuesta y el estado que la escena tomó para renderizar. La traza física se revisó, pero no permite asignar una causa raíz única.
+
+**Actualización con evidencia física Alpha 6.5.4** — La traza ya se revisó. Antes de que el worker Smart comenzara, el índice persistido contenía 134 nodos incompletos. Las ramas `gba`, `n64`, `nds`, `gbc` y `bezels` ya aparecen en esa instantánea. Al agregar el índice, `Index::aggregate` propagó la incompletitud de descendientes a sus ancestros; los nodos de ancestro conservaban `own_complete=true`. Por tanto, en esa ejecución los indicadores de esas ramas no fueron creados por entrar y salir de Ports. La caché parcial posterior conserva 128 nodos con `own_complete=false` y 133 incompletos contando ancestros derivados. No se atribuye la causa histórica de esos 128 estados a un error concreto, porque la caché no conserva motivo por nodo y el registro previo a esa base no está disponible.
+
+**Implementación Alpha 6.5.5** — Los cambios de identidad histórica exclusivamente volátiles dejan de invalidar una rama que antes estaba completa. Una rama incompleta sigue incompleta, y no se inventan motivos históricos. Se añadieron niveles Smart e Integrity separados para distinguir invalidación nueva, estado persistido y publicación de snapshots. La causa de los estados históricos de XF40H permanece sin determinar. RT-019 no se considera corregida físicamente.
+
+La traza también registra que el worker fue cancelado después de 918 actualizaciones persistidas. La reapertura reprodujo esos registros y la compactación acabó con journal vacío sin declarar completas las ramas pendientes. Esto acredita persistencia del progreso comprometido en esta ejecución, no una cola exacta de trabajo pendiente. Los detalles están en `docs/ALPHA_654_AUDIT.md`.
 
 **Criterios de aceptación** — Comprobar estados antes y después de explorar Ports con la opción activa e inactiva. Smart debe recuperar ramas realmente incompletas y conservar completas las válidas sin recorridos innecesarios. Validar tras reiniciar en XF40H.
 
@@ -774,10 +798,10 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 
 - **Componente** Analizador / Caché / Identidad / Arranque
 - **Prioridad** Crítica, propuesta
-- **Estado** En investigación
+- **Estado** Abierto; esta captura aceptó la caché y no confirmó pérdida física
 - **Detectado en** `0.1.0-alpha.6.5` (`4df4fe9`)
 - **Dispositivo** XF40H, RK3326, ARM64, ROCKNIX/AURKNIX 20260809
-- **Versión correctiva candidata** `0.1.0-alpha.6.5.1`
+- **Versión diagnóstica revisada** `0.1.0-alpha.6.5.4`
 
 **Observado y reproducción** — En algunos arranques se muestran 0 B y aparentemente no se reutiliza el índice anterior. Tras cerrar, la inspección por SSH confirmó la caché principal `rt-2a2c1f51f5806129.rtc` de unos 2,6 MiB y `ports/` de unos 4,0 MiB con 22 segmentos, unos 6,6 MiB en total. Se informaron 6,3 GiB libres en `/storage` y 4,1 GiB en `/roms`. No había procesos de RetroTree activos. Un archivo de bloqueo de 0 B está presente y por sí solo no demuestra un defecto. La frecuencia exacta del fallo sigue pendiente.
 
@@ -786,6 +810,8 @@ Alpha 6.5 implementa agregados por instalación en el índice principal y segmen
 **Hallazgo de código** — El tamaño de caché que muestra el estado procede de `Session.disk_bytes` y representa el archivo principal, no la suma de los segmentos secundarios. La evidencia SSH confirma que la caché física existía después de cerrar, pero no explica por qué se vio `0 B` en determinados arranques. Un error de apertura se devuelve al worker con su texto concreto. Alpha 6.5.1 añade recuperación local ante segmentos secundarios truncados o con checksum/datos inválidos, sin invalidar la base principal.
 
 **Pendiente** — La pérdida física de caché sigue sin confirmarse. Capturar el mensaje y el log del arranque exacto que muestre `0 B`, y comparar el archivo principal, sus bytes, el origen `Cache`/`Scan` y los segmentos al cerrar.
+
+**Evidencia Alpha 6.5.4** — La primera apertura aceptó RTCACHE4/v2, 76.314 nodos, journal vacío e identidad de ámbito coincidente. Después se persistieron 918 registros. Una segunda apertura aceptó la base más esos registros, con 87.804 nodos; la compactación produjo una base íntegra de 6.533.592 B y journal vacío. Esta ejecución no respalda la hipótesis de que Alpha 6.5.4 haya rechazado o eliminado la caché. Tampoco explica la pantalla de 0 B de otras ejecuciones. El patrón de cambios de identidad puede explicar reconciliaciones, pero no demuestra una invalidación de caché.
 
 **Criterios de aceptación** — Registrar el resultado y motivo de carga, contrastar tamaños físicos y mostrados, y repetir cierres y arranques con caché válida en XF40H. Verificar rechazo seguro ante segmentos inválidos usando fixtures.
 

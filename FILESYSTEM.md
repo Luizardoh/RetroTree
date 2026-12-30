@@ -87,3 +87,21 @@ Tres etapas: plan no destructivo -> confirmación explícita -> ejecución valid
 
 ## 6. Pruebas y verificación
 En tempdir exclusivo, con archivos ficticios, no usar directorios del usuario ni discos reales. Probar primera carga, caché reabierta sin escaneo completo, modificaciones profundas no detectables superficialmente, sustitución de volumen/identidad simulada, caché truncada/malformada, cancelación, acceso denegado, symlink externo/circular/roto, junctions Windows cuando disponibles, hardlinks y doble marcado padre-hijo, montaje anidado simulado (prueba real solo en entorno aislado autorizado), rutas engañosas y operaciones parciales. Incluir simulación de sustitución de target entre plan y ejecución. No marcar como validadas garantías de carrera o montajes si solo se usaron mocks. En la consola probar únicamente una raíz temporal autorizada y backup si se realiza alguna escritura.
+
+## Identidades volátiles y operaciones Smart en Alpha 6.5.5
+
+Las identidades guardadas en el índice pueden provenir de otra sesión de montaje. La confianza no se infiere de un patrón u offset de inodo. Linux consulta el tipo de sistema de archivos y un contexto de montaje por raíz, sin consultas adicionales por entrada. En exFAT/FAT, una diferencia exclusiva de identidad se puede tratar como reasignación histórica solo cuando el volumen coincide, el mtime observado coincide, la entrada sigue siendo un directorio y el contexto actual es conocido. Se actualiza el ID del índice y se conserva el agregado y estado de completitud anteriores. No se marca completa una rama incompleta. Cualquier cambio adicional sigue el camino ordinario de invalidación o reconciliación.
+
+La época es transitoria y no se serializa. Los cambios del journal se reproducen con la misma comprobación acotada, y un segmento RTC/1 histórico solo se reutiliza si además coinciden ruta, ámbito, generación y mtime. La raíz del segmento adopta la identidad actual observada antes de componer la vista. Esto conserva RTCACHE4/v2 y RTC/1. Si el contexto es desconocido, el volumen difiere, el sello difiere o la evidencia no es suficiente, se mantiene el comportamiento conservador.
+
+Esta regla no demuestra que todos los descendientes sigan sin cambios cuando exFAT presenta el mismo mtime de directorio. Smart sigue limitado por los metadatos disponibles y no detecta modificaciones que no alteran las señales observables. Las identidades históricas nunca autorizan el borrado. La eliminación conserva su propia revalidación actual de identidad, tipo, volumen, enlaces y límites de montaje.
+
+Para una captura física ligera en ROCKNIX se pueden activar las variables por separado antes de lanzar una sola instancia:
+
+```sh
+RETROTREE_TRACE_PERFORMANCE=1 /storage/.config/retrotree/retrotree --scan-root /roms --cache-dir /storage/.config/retrotree/cache
+RETROTREE_TRACE_SMART=1 /storage/.config/retrotree/retrotree --scan-root /roms --cache-dir /storage/.config/retrotree/cache
+RETROTREE_TRACE_INTEGRITY=1 /storage/.config/retrotree/retrotree --scan-root /roms --cache-dir /storage/.config/retrotree/cache
+```
+
+`RETROTREE_SMART_TRACE=1` conserva el modo histórico detallado que combina Smart e Integrity. Performance informa enumeración, actualización, aplicación/agregación, codificación, escritura síncrona, publicación, cantidades y bytes. No sustituye una medición de memoria ni una validación ARM64. Estas opciones están apagadas por defecto.

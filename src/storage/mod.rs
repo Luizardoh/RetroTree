@@ -27,6 +27,47 @@ pub struct FileIdentity {
     pub file: u64,
 }
 
+/// Confidence available for comparing entry identities across cache sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityReliability {
+    /// The adapter documents stability across independent mounts of the same scope.
+    Persistent,
+    /// IDs are useful only while the same mount instance remains active.
+    MountSession,
+    /// IDs may be reassigned between mount sessions even for unchanged paths.
+    VolatileAcrossMounts,
+    /// The adapter cannot establish an identity policy.
+    Unknown,
+}
+
+/// Root-level identity context. It is queried once per storage operation, never
+/// once per directory entry. `mount_session` is an observation token, not a
+/// security credential and not a globally unique mount identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityContext {
+    pub reliability: IdentityReliability,
+    pub mount_session: Option<MountSessionToken>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountSessionToken {
+    pub process_epoch: u128,
+    pub boot_id: String,
+    pub mount_namespace_device: u64,
+    pub mount_namespace_inode: u64,
+    pub mount_id: u64,
+    pub device: u64,
+}
+
+impl IdentityContext {
+    pub fn unknown() -> Self {
+        Self {
+            reliability: IdentityReliability::Unknown,
+            mount_session: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub name: OsString,
@@ -74,6 +115,11 @@ pub trait DirectoryReader {
 
 /// Implementations must not intentionally follow links or cross volume boundaries.
 pub trait StorageAdapter: Send {
+    /// Returns root/mount identity evidence for the current operation.
+    fn identity_context(&self) -> IdentityContext {
+        IdentityContext::unknown()
+    }
+
     fn open_directory(&self, relative: &Path) -> io::Result<Box<dyn DirectoryReader>>;
 
     /// A change hint for the opened directory, never proof of subtree freshness.

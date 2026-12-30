@@ -6,6 +6,9 @@ use std::path::PathBuf;
 /// Compact index-local slot. Never retain it across a snapshot replacement.
 pub type NodeId = u32;
 pub const NONE: NodeId = u32::MAX;
+pub(crate) const IDENTITY_EPOCH_HISTORICAL: u32 = 0;
+pub(crate) const IDENTITY_EPOCH_CURRENT: u32 = 1;
+pub(crate) const IDENTITY_EPOCH_REBOUND: u32 = 2;
 mod updates;
 pub use updates::Changes;
 
@@ -29,6 +32,10 @@ pub struct Node {
     pub verified_at: Option<u64>,
     /// Present only when detailed Ports descendants are stored separately.
     pub aggregate_generation: Option<u64>,
+    /// Runtime-only epoch for directory identities observed from this mount.
+    /// It is intentionally omitted from RTCACHE4 so persisted IDs always load
+    /// as historical observations.
+    pub(crate) identity_epoch: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +78,7 @@ impl Index {
     ) {
         if !was_complete
             || self.nodes.get(id as usize).is_none_or(|node| node.complete)
-            || !crate::filesystem::cache::smart_trace_enabled()
+            || !crate::filesystem::cache::integrity_trace_enabled()
         {
             return;
         }
@@ -162,6 +169,7 @@ impl Index {
                 own_complete: true,
                 verified_at: None,
                 aggregate_generation: None,
+                identity_epoch: 0,
             }],
             free: Vec::new(),
             has_links: false,
@@ -170,6 +178,73 @@ impl Index {
 
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
+    }
+
+    pub(crate) fn identity_epoch(&self, id: NodeId) -> u32 {
+        self.nodes
+            .get(id as usize)
+            .map_or(0, |node| node.identity_epoch)
+    }
+
+    pub(crate) fn replace_root_identity(&mut self, identity: Option<FileIdentity>) {
+        if let Some(root) = self.nodes.first_mut() {
+            root.identity = identity;
+        }
+    }
+
+    pub(crate) fn clear_identity_epochs(&mut self) {
+        for node in &mut self.nodes {
+            if node.kind == EntryKind::Directory {
+                node.identity_epoch = 0;
+            }
+        }
+    }
+
+    pub(crate) fn mark_all_directory_identities_current(&mut self, epoch: u32) {
+        for node in &mut self.nodes {
+            if node.kind == EntryKind::Directory {
+                node.identity_epoch = epoch;
+            }
+        }
+    }
+
+    pub(crate) fn mark_child_directory_identities_current(
+        &mut self,
+        path: &std::path::Path,
+        epoch: u32,
+    ) {
+        let Some(parent) = self.find(path) else {
+            return;
+        };
+        let mut child = self.nodes[parent as usize].first_child;
+        while child != NONE {
+            let node = &mut self.nodes[child as usize];
+            if node.kind == EntryKind::Directory && node.identity_epoch != IDENTITY_EPOCH_REBOUND {
+                node.identity_epoch = epoch;
+            }
+            child = node.next_sibling;
+        }
+    }
+
+    pub(crate) fn mark_branch_directory_identities_current(
+        &mut self,
+        path: &std::path::Path,
+        epoch: u32,
+    ) {
+        let Some(root) = self.find(path) else {
+            return;
+        };
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            let mut child = self.nodes[id as usize].first_child;
+            if self.nodes[id as usize].kind == EntryKind::Directory {
+                self.nodes[id as usize].identity_epoch = epoch;
+            }
+            while child != NONE {
+                pending.push(child);
+                child = self.nodes[child as usize].next_sibling;
+            }
+        }
     }
 
     /// Check that every active node is reachable exactly once through its
@@ -344,6 +419,7 @@ impl Index {
                 && (entry.kind != EntryKind::File || entry.logical.is_some()),
             verified_at: None,
             aggregate_generation: None,
+            identity_epoch: 0,
         });
         self.nodes[parent as usize].first_child = id;
         id
